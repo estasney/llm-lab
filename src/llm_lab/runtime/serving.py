@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 import httpx
 
-from llm_lab_runtime.settings import RuntimeSettings
+from llm_lab.runtime.settings import RuntimeSettings
 
 
 def build_vllm_command(model: str, vllm_args: Sequence[str], port: int) -> list[str]:

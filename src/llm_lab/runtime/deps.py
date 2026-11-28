@@ -4,8 +4,8 @@ from typing import Annotated
 from openai import AsyncOpenAI
 from pregel_redux import Depends, Scope
 
-from llm_lab_runtime.chat import ChatModel, ChatModelFactory, OpenAIChatModel
-from llm_lab_runtime.settings import RuntimeSettings, get_runtime_settings
+from llm_lab.runtime.chat import ChatModel, ChatModelFactory, OpenAIChatModel
+from llm_lab.runtime.settings import RuntimeSettings, get_runtime_settings
 
 
 async def get_oai_model_factory(

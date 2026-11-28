@@ -10,23 +10,6 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
-[manifest]
-members = [
-    "llm-lab",
-    "llm-lab-runtime",
-]
-
-[manifest.dependency-groups]
-dev = [
-    { name = "ast-grep-cli", specifier = ">=0.51.2" },
-    { name = "basedpyright", specifier = ">=1.40.2" },
-    { name = "llm-lab", editable = "packages/llm-lab" },
-    { name = "llm-lab-runtime", editable = "packages/llm-lab-runtime" },
-    { name = "pytest", specifier = ">=9.1.1,<9.2" },
-    { name = "ruff", specifier = ">=0.17.6" },
-    { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },
-]
-
 [[package]]
 name = "alembic"
 version = "1.20.1"
@@ -519,7 +502,7 @@ wheels = [
 [[package]]
 name = "llm-lab"
 version = "0.1.19"
-source = { editable = "packages/llm-lab" }
+source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "cryptography" },
@@ -535,12 +518,30 @@ dependencies = [
     { name = "typer" },
 ]
 
+[package.optional-dependencies]
+runtime = [
+    { name = "openai" },
+    { name = "pregel-redux" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "ast-grep-cli" },
+    { name = "basedpyright" },
+    { name = "llm-lab", extra = ["runtime"] },
+    { name = "pytest" },
+    { name = "ruff" },
+    { name = "types-pyyaml" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "keyring", specifier = ">=25.7.0" },
+    { name = "openai", marker = "extra == 'runtime'", specifier = ">=3.60.0" },
+    { name = "pregel-redux", marker = "extra == 'runtime'", specifier = ">=0.6.0" },
     { name = "pycountry", specifier = ">=26.2.16" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-extra-types", specifier = ">=2.11.1" },
@@ -550,26 +551,16 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.1.9" },
     { name = "typer", specifier = ">=0.29.2" },
 ]
+provides-extras = ["runtime"]
 
-[[package]]
-name = "llm-lab-runtime"
-version = "0.1.0"
-source = { editable = "packages/llm-lab-runtime" }
-dependencies = [
-    { name = "httpx" },
-    { name = "openai" },
-    { name = "pregel-redux" },
-    { name = "pydantic" },
-    { name = "pydantic-settings" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "httpx", specifier = ">=0.28.1" },
-    { name = "openai", specifier = ">=3.60.0" },
-    { name = "pregel-redux", specifier = ">=0.6.0" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-    { name = "pydantic-settings", specifier = ">=2.16.3" },
+[package.metadata.requires-dev]
+dev = [
+    { name = "ast-grep-cli", specifier = ">=0.51.2" },
+    { name = "basedpyright", specifier = ">=1.40.2" },
+    { name = "llm-lab", extras = ["runtime"], editable = "." },
+    { name = "pytest", specifier = ">=9.1.1,<9.2" },
+    { name = "ruff", specifier = ">=0.17.6" },
+    { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },
 ]
 
 [[package]]
