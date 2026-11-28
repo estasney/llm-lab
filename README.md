@@ -4,7 +4,7 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 
 ## Package
 
-The repository holds one Python package, `llm-lab`:
+The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`:
 
 - The command-line tool `llm-lab` runs on your machine.
 - The module `llm_lab.runtime` holds code that jobs can use on the instance, such as vLLM serving and the chat model for graph nodes. Its dependencies are in the extra `runtime`.
@@ -29,7 +29,7 @@ Without `project`, the command runs as written and the image must hold all code.
 
 ## Jobs with a project
 
-Keep the manifest in the project of the job. If the job uses `llm_lab.runtime`, add `llm-lab[runtime]` to the dependencies of the project.
+Keep the manifest in the project of the job. If the job uses `llm_lab.runtime`, add `llm-lab-runtime[runtime]` to the dependencies of the project.
 
 When the manifest has a `project`, `llm-lab jobs submit` does these steps:
 
@@ -61,7 +61,7 @@ Each job gets a throwaway SSH key pair and a throwaway host key when you submit 
 
 ## Setup
 
-1. Install the tool with `uv tool install`, or run `uv sync` in a clone of this repository.
+1. Install the tool with `uv tool install llm-lab-runtime`, or run `uv sync` in a clone of this repository.
 2. Run `llm-lab db upgrade` to create the job database.
 3. Run `llm-lab secrets set VAST_API_KEY`. Run `llm-lab secrets set HF_TOKEN` if a job lists `HF_TOKEN` in `secret_environment`. Use a fine-grained token, because the instance runs on a machine that you do not control.
 

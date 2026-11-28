@@ -500,7 +500,7 @@ wheels = [
 ]
 
 [[package]]
-name = "llm-lab"
+name = "llm-lab-runtime"
 version = "0.1.19"
 source = { editable = "." }
 dependencies = [
@@ -528,7 +528,7 @@ runtime = [
 dev = [
     { name = "ast-grep-cli" },
     { name = "basedpyright" },
-    { name = "llm-lab", extra = ["runtime"] },
+    { name = "llm-lab-runtime", extra = ["runtime"] },
     { name = "pytest" },
     { name = "ruff" },
     { name = "types-pyyaml" },
@@ -557,7 +557,7 @@ provides-extras = ["runtime"]
 dev = [
     { name = "ast-grep-cli", specifier = ">=0.51.2" },
     { name = "basedpyright", specifier = ">=1.40.2" },
-    { name = "llm-lab", extras = ["runtime"], editable = "." },
+    { name = "llm-lab-runtime", extras = ["runtime"], editable = "." },
     { name = "pytest", specifier = ">=9.1.1,<9.2" },
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },

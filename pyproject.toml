@@ -1,5 +1,5 @@
 [project]
-name = "llm-lab"
+name = "llm-lab-runtime"
 version = "0.1.19"
 description = "Run jobs on rented Vast.ai instances and manage their lifecycle."
 requires-python = ">=3.12"
@@ -31,12 +31,15 @@ llm-lab = "llm_lab.cli:app"
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+module-name = "llm_lab"
+
 [tool.uv.sources]
-llm-lab = { workspace = true }
+llm-lab-runtime = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "llm-lab[runtime]",
+    "llm-lab-runtime[runtime]",
     "ast-grep-cli>=0.51.2",
     "basedpyright>=1.40.2",
     "pytest>=9.1.1,<9.2",
