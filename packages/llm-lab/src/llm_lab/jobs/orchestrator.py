@@ -60,7 +60,7 @@ class ArtifactDownloader(Protocol):
 
 
 class JobCodeSource(Protocol):
-    def read(self, package: str) -> JobCode: ...
+    def build(self, job_name: str, project: Path) -> JobCode: ...
 
 
 class CodeUploader(Protocol):
@@ -109,13 +109,13 @@ class JobOrchestrator:
                 case _:
                     assert_never(previous.status)
         secrets = {name: self.secret_source.read(name) for name in spec.secret_environment}
-        match spec.package:
+        match spec.project:
             case None:
                 code = None
-            case str() as package:
-                code = self.code_source.read(package)
+            case Path() as project:
+                code = self.code_source.build(spec.name, project)
             case _:
-                assert_never(spec.package)
+                assert_never(spec.project)
         pending = Pending(submitted_at=self.read_clock())
         submitted = JobRecord(spec=spec, status=pending, code_digest=None if code is None else code.digest)
         self.record_transition(submitted)
@@ -158,7 +158,7 @@ class JobOrchestrator:
                     Aborted(
                         submitted_at=running.submitted_at,
                         finished_at=self.read_clock(),
-                        reason=f"the code did not reach instance {running.instance_id}",
+                        reason=f"the wheel did not reach instance {running.instance_id}",
                     ),
                 )
         return record

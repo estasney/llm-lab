@@ -3,6 +3,7 @@ import json
 import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import assert_never
 
 import httpx
@@ -114,20 +115,21 @@ def build_offer_query(request: ResourceRequest, disk_gb: float, limit: int) -> d
 
 
 def build_job_command(spec: JobSpec, settings: Settings) -> str:
-    match spec.package:
+    match spec.project:
         case None:
             return shlex.join(spec.command)
-        case str() as package:
-            wait = f"until [ -e {shlex.quote(settings.job_code_marker)} ]; do sleep 1; done"
+        case Path():
+            directory = shlex.quote(settings.job_code_directory.rstrip("/"))
+            wait = f"until ls {directory}/*.whl >/dev/null 2>&1; do sleep 1; done"
             return " && ".join(
                 [
+                    f"mkdir -p {directory}",
                     f"timeout {settings.job_code_timeout_seconds} sh -c {shlex.quote(wait)}",
-                    f"cd {shlex.quote(settings.job_code_directory)}",
-                    shlex.join(["uv", "run", "--locked", "--package", package, "--", *spec.command]),
+                    f"uv run --no-project --with {directory}/*.whl -- {shlex.join(spec.command)}",
                 ]
             )
         case _:
-            assert_never(spec.package)
+            assert_never(spec.project)
 
 
 def build_instance_request(

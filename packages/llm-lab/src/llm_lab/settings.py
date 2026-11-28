@@ -86,32 +86,28 @@ class Settings(BaseSettings):
         description="Directory where `llm-lab jobs destroy` puts the files that it downloads from each job.",
         examples=[".llm-lab/downloads"],
     )
-    workspace_dir: Path = Field(
-        default=Path(),
-        description="Root directory of the uv workspace whose members hold the code of jobs.",
-        examples=[".", "/home/me/llm-lab"],
+    job_builds_dir: Path = Field(
+        default=Path(".llm-lab/builds"),
+        description="Directory where `llm-lab jobs submit` puts the wheel that it builds for each job.",
+        examples=[".llm-lab/builds"],
     )
     job_code_directory: str = Field(
         default="/workspace/code",
         pattern=r"^/",
-        description="Directory on the instance that receives the code of a job.",
+        description="Directory on the instance that receives the wheel of a job.",
         examples=["/workspace/code"],
     )
     job_code_timeout_seconds: PositiveInt = Field(
         default=900,
-        description="Time limit in seconds for the code of a job to reach its instance. After it, `llm-lab jobs "
+        description="Time limit in seconds for the wheel of a job to reach its instance. After it, `llm-lab jobs "
         "submit` destroys the instance, and an instance that still waits reports the exit code 124.",
         examples=[900],
     )
     job_code_poll_seconds: PositiveFloat = Field(
         default=10,
-        description="Delay in seconds between two attempts to upload the code of a job to its instance.",
+        description="Delay in seconds between two attempts to upload the wheel of a job to its instance.",
         examples=[10, 2.5],
     )
-
-    @property
-    def job_code_marker(self) -> str:
-        return f"{self.job_code_directory.rstrip('/')}/.llm-lab-code-complete"
 
     @classmethod
     def settings_customise_sources(

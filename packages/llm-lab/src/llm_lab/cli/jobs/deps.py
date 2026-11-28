@@ -8,7 +8,7 @@ import httpx
 from llm_lab.cli.db.deps import DatabaseSessionDep
 from llm_lab.dependencies import Depends
 from llm_lab.jobs.access import JobAccessStore, RsyncDownloader, RsyncUploader
-from llm_lab.jobs.code import WorkspaceCodeSource
+from llm_lab.jobs.code import WheelBuilder
 from llm_lab.jobs.orchestrator import ArtifactDownloader, CodeUploader, InstanceProvider, JobOrchestrator
 from llm_lab.jobs.vast import VastInstanceProvider
 from llm_lab.secrets import SettingsSecretSource
@@ -65,7 +65,7 @@ def get_job_orchestrator(
         session,
         SettingsSecretSource(settings),
         access,
-        WorkspaceCodeSource(settings),
+        WheelBuilder(settings),
         uploader,
         downloader,
         lambda: datetime.now(UTC),

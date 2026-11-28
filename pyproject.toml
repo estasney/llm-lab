@@ -1,5 +1,5 @@
 [tool.uv.workspace]
-members = ["packages/*", "jobs/*"]
+members = ["packages/*"]
 
 [tool.uv.sources]
 llm-lab = { workspace = true }
@@ -46,7 +46,7 @@ reportUnusedParameter = "none"
 
 [tool.ruff]
 line-length = 120
-src = ["packages/*/src", "jobs/*/src"]
+src = ["packages/*/src"]
 target-version = "py312"
 
 [tool.ruff.lint]
