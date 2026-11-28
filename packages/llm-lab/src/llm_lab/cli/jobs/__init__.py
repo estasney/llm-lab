@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import UTC
 from pathlib import Path
@@ -5,6 +6,7 @@ from typing import Annotated, assert_never
 
 import typer
 import yaml
+from pydantic.json_schema import GenerateJsonSchema
 from sqlalchemy import select
 
 from llm_lab.cli.db.deps import DatabaseSessionDep
@@ -69,6 +71,12 @@ def report(record: JobRecord) -> None:
 @app.command("submit", help="Start a job.")
 def submit_job(manifest: ManifestArgument, orchestrator: JobOrchestratorDep) -> None:
     report(orchestrator.submit(load_job_spec(manifest)))
+
+
+@app.command("schema", help="Print the JSON schema of job manifest files.")
+def print_manifest_schema() -> None:
+    schema = {"$schema": GenerateJsonSchema.schema_dialect, **JobSpec.model_json_schema()}
+    typer.echo(json.dumps(schema, indent=2))
 
 
 @app.command("status", help="Refresh and show a job.")

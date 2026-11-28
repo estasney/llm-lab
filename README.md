@@ -25,6 +25,8 @@ A job manifest is a YAML file with these fields:
 
 Without `project`, the command runs as written and the image must hold all code.
 
+`schemas/job.schema.json` is the JSON schema of a manifest. To let your IDE validate a manifest, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/job.schema.json` on the first line of the manifest, or write the schema to a local file with `llm-lab jobs schema`. After you change the manifest model, run `llm-lab jobs schema > schemas/job.schema.json`. A test fails when the file is out of date.
+
 ## Jobs with a project
 
 Keep the manifest in the project of the job. If the job uses `llm-lab-runtime`, add it to the dependencies of the project.

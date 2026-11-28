@@ -46,6 +46,7 @@ from llm_lab.jobs.vast import VastInstanceProvider, build_offer_query
 from llm_lab.keyring_settings import SecretName
 from llm_lab.secrets import SettingsSecretSource
 from llm_lab.settings import Settings, get_settings
+from tests.conftest import run_cli
 
 
 @dataclass
@@ -1316,3 +1317,16 @@ def test_rsync_uploader_copies_the_wheel_to_the_code_directory(
         str(code.wheel),
         f"{host}:/workspace/code/",
     ]
+
+
+def test_committed_manifest_schema_matches_the_schema_command() -> None:
+    """
+    Arrange: read the committed file schemas/job.schema.json.
+    Act: run the schema command.
+    Assert: the output of the command is the same as the committed file.
+    """
+    committed = (Path(__file__).parent.parent / "schemas" / "job.schema.json").read_text()
+
+    assert run_cli(app, ["jobs", "schema"]) == committed, (
+        "Expected schemas/job.schema.json to match the output of llm-lab jobs schema."
+    )
