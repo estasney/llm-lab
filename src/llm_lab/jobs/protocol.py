@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated, Literal, Self, assert_never
 
 import pycountry
@@ -93,6 +94,12 @@ class JobSpec(BaseModel):
     name: JobName
     image: Annotated[str, Field(min_length=1)]
     command: Annotated[tuple[str, ...], Field(min_length=1)]
+    project: Path | None = Field(
+        default=None,
+        description="Directory of the Python project that holds the code of the job. A relative path starts at the "
+        "directory of the manifest file. llm-lab builds a wheel of the project, copies it to the instance, and runs "
+        "the command there with `uv run`. Without it, the command runs as written and the image must hold all code.",
+    )
     environment: Mapping[EnvironmentName, str] = Field(default_factory=dict)
     secret_environment: tuple[SecretName, ...] = ()
     disk_gb: PositiveFloat
@@ -156,6 +163,13 @@ class JobRecord(BaseModel):
 
     spec: JobSpec
     status: Annotated[Pending | Running | Succeeded | Failed | Aborted, Field(discriminator="condition")]
+    code_digest: str | None = Field(default=None, description="SHA-256 digest of the wheel that the job received.")
+
+
+@dataclass(frozen=True)
+class JobCode:
+    wheel: Path
+    digest: str
 
 
 @dataclass(frozen=True)
