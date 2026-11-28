@@ -9,7 +9,7 @@ import pycountry
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt, WithJsonSchema, model_validator
 from pydantic_extra_types.country import CountryAlpha2
 
-from llm_lab.keyring_settings import SecretName
+from llm_lab_runtime.keyring_settings import SecretName
 
 
 class PlacementKind(StrEnum):

@@ -1,5 +1,5 @@
-from llm_lab.cli import db, jobs, secrets
-from llm_lab.cli.dependent_typer import DependentTyper
+from llm_lab_runtime.cli import db, jobs, secrets
+from llm_lab_runtime.cli.dependent_typer import DependentTyper
 
 app = DependentTyper(name="llm-lab", no_args_is_help=True)
 app.add_typer(db.app)

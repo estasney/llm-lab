@@ -3,9 +3,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from llm_lab.errors import CommandError
-from llm_lab.jobs.protocol import JobCode
-from llm_lab.settings import Settings
+from llm_lab_runtime.errors import CommandError
+from llm_lab_runtime.jobs.protocol import JobCode
+from llm_lab_runtime.settings import Settings
 
 
 class WheelBuilder:

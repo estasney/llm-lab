@@ -5,14 +5,14 @@ from typing import Annotated
 
 import httpx
 
-from llm_lab.cli.db.deps import DatabaseSessionDep
-from llm_lab.dependencies import Depends
-from llm_lab.jobs.access import JobAccessStore, RsyncDownloader, RsyncUploader
-from llm_lab.jobs.code import WheelBuilder
-from llm_lab.jobs.orchestrator import ArtifactDownloader, CodeUploader, InstanceProvider, JobOrchestrator
-from llm_lab.jobs.vast import VastInstanceProvider
-from llm_lab.secrets import SettingsSecretSource
-from llm_lab.settings import SettingsDep
+from llm_lab_runtime.cli.db.deps import DatabaseSessionDep
+from llm_lab_runtime.dependencies import Depends
+from llm_lab_runtime.jobs.access import JobAccessStore, RsyncDownloader, RsyncUploader
+from llm_lab_runtime.jobs.code import WheelBuilder
+from llm_lab_runtime.jobs.orchestrator import ArtifactDownloader, CodeUploader, InstanceProvider, JobOrchestrator
+from llm_lab_runtime.jobs.vast import VastInstanceProvider
+from llm_lab_runtime.secrets import SettingsSecretSource
+from llm_lab_runtime.settings import SettingsDep
 
 
 def get_http_client(settings: SettingsDep) -> Iterator[httpx.Client]:

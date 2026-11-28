@@ -4,8 +4,8 @@ from typing import Annotated
 import pytest
 import typer
 
-from llm_lab.cli.dependent_typer import DependentTyper
-from llm_lab.dependencies import Depends
+from llm_lab_runtime.cli.dependent_typer import DependentTyper
+from llm_lab_runtime.dependencies import Depends
 from tests.conftest import Journal, follow_context_chain, run_cli
 
 

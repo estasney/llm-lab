@@ -6,8 +6,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from llm_lab.runtime.serving import VllmServer, build_vllm_command
-from llm_lab.runtime.settings import RuntimeSettings
+from llm_lab_runtime.runtime.serving import VllmServer, build_vllm_command
+from llm_lab_runtime.runtime.settings import RuntimeSettings
 
 
 def install_fake_vllm(directory: Path, monkeypatch: pytest.MonkeyPatch, program: str) -> None:

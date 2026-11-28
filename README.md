@@ -4,10 +4,10 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 
 ## Package
 
-The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`:
+The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab_runtime`:
 
 - The command-line tool `llm-lab` runs on your machine.
-- The module `llm_lab.runtime` holds code that jobs can use on the instance, such as vLLM serving and the chat model for graph nodes. Its dependencies are in the extra `runtime`.
+- The module `llm_lab_runtime.runtime` holds code that jobs can use on the instance, such as vLLM serving and the chat model for graph nodes. Its dependencies are in the extra `runtime`.
 
 The code of a job is not part of this repository. A job is a Python project of your own, in a directory or a repository of your own.
 
@@ -29,7 +29,7 @@ Without `project`, the command runs as written and the image must hold all code.
 
 ## Jobs with a project
 
-Keep the manifest in the project of the job. If the job uses `llm_lab.runtime`, add `llm-lab-runtime[runtime]` to the dependencies of the project.
+Keep the manifest in the project of the job. If the job uses `llm_lab_runtime.runtime`, add `llm-lab-runtime[runtime]` to the dependencies of the project.
 
 When the manifest has a `project`, `llm-lab jobs submit` does these steps:
 
@@ -89,4 +89,4 @@ The build args:
 
 ## Publishing
 
-The Publish workflow builds the package and uploads it to PyPI. Run it from the Actions tab. It uses PyPI trusted publishing, so the PyPI project needs a trusted publisher for this repository, the workflow `publish.yml` and the environment `pypi`.
+The Publish workflow builds the package and uploads it to PyPI. It starts when you publish a GitHub release, and you can also run it from the Actions tab. It uses PyPI trusted publishing, so the PyPI project needs a trusted publisher for this repository, the workflow `publish.yml` and the environment `pypi`.

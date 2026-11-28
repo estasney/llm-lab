@@ -9,12 +9,12 @@ import yaml
 from pydantic.json_schema import GenerateJsonSchema
 from sqlalchemy import select
 
-from llm_lab.cli.db.deps import DatabaseSessionDep
-from llm_lab.cli.dependent_typer import DependentTyper
-from llm_lab.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep
-from llm_lab.cli.yaml_files import reading_yaml_file
-from llm_lab.jobs.protocol import Aborted, Failed, JobRecord, JobSpec, Pending, Running, Succeeded
-from llm_lab.jobs.tables import JobTransitionRow, select_latest_transitions
+from llm_lab_runtime.cli.db.deps import DatabaseSessionDep
+from llm_lab_runtime.cli.dependent_typer import DependentTyper
+from llm_lab_runtime.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep
+from llm_lab_runtime.cli.yaml_files import reading_yaml_file
+from llm_lab_runtime.jobs.protocol import Aborted, Failed, JobRecord, JobSpec, Pending, Running, Succeeded
+from llm_lab_runtime.jobs.tables import JobTransitionRow, select_latest_transitions
 
 app = DependentTyper(name="jobs", no_args_is_help=True, help="Run jobs on Vast.ai.")
 

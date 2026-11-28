@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
-from llm_lab.errors import CommandError
+from llm_lab_runtime.errors import CommandError
 
 
 @contextmanager

@@ -22,15 +22,15 @@ from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
-from llm_lab.cli import app
-from llm_lab.cli.jobs import load_job_spec
-from llm_lab.cli.jobs.deps import get_artifact_downloader, get_http_client
-from llm_lab.database import build_migration_config
-from llm_lab.errors import CommandError
-from llm_lab.jobs.access import CodeDelivery, JobAccessStore, RsyncDownloader, RsyncUploader, SshEndpoint
-from llm_lab.jobs.code import WheelBuilder
-from llm_lab.jobs.orchestrator import JobOrchestrator
-from llm_lab.jobs.protocol import (
+from llm_lab_runtime.cli import app
+from llm_lab_runtime.cli.jobs import load_job_spec
+from llm_lab_runtime.cli.jobs.deps import get_artifact_downloader, get_http_client
+from llm_lab_runtime.database import build_migration_config
+from llm_lab_runtime.errors import CommandError
+from llm_lab_runtime.jobs.access import CodeDelivery, JobAccessStore, RsyncDownloader, RsyncUploader, SshEndpoint
+from llm_lab_runtime.jobs.code import WheelBuilder
+from llm_lab_runtime.jobs.orchestrator import JobOrchestrator
+from llm_lab_runtime.jobs.protocol import (
     Aborted,
     ExplicitOffer,
     Failed,
@@ -41,11 +41,11 @@ from llm_lab.jobs.protocol import (
     Running,
     Succeeded,
 )
-from llm_lab.jobs.tables import Base, JobTransitionRow
-from llm_lab.jobs.vast import VastInstanceProvider, build_offer_query
-from llm_lab.keyring_settings import SecretName
-from llm_lab.secrets import SettingsSecretSource
-from llm_lab.settings import Settings, get_settings
+from llm_lab_runtime.jobs.tables import Base, JobTransitionRow
+from llm_lab_runtime.jobs.vast import VastInstanceProvider, build_offer_query
+from llm_lab_runtime.keyring_settings import SecretName
+from llm_lab_runtime.secrets import SettingsSecretSource
+from llm_lab_runtime.settings import Settings, get_settings
 from tests.conftest import run_cli
 
 

@@ -8,9 +8,9 @@ from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from llm_lab.errors import CommandError
-from llm_lab.jobs.access import CodeDelivery, InstanceAccess, SshEndpoint
-from llm_lab.jobs.protocol import (
+from llm_lab_runtime.errors import CommandError
+from llm_lab_runtime.jobs.access import CodeDelivery, InstanceAccess, SshEndpoint
+from llm_lab_runtime.jobs.protocol import (
     Aborted,
     Active,
     Completed,
@@ -24,9 +24,9 @@ from llm_lab.jobs.protocol import (
     Succeeded,
     conclude,
 )
-from llm_lab.jobs.tables import JobTransitionRow, select_latest_transitions
-from llm_lab.keyring_settings import SecretName
-from llm_lab.settings import Settings
+from llm_lab_runtime.jobs.tables import JobTransitionRow, select_latest_transitions
+from llm_lab_runtime.keyring_settings import SecretName
+from llm_lab_runtime.settings import Settings
 
 
 class InstanceProvider(Protocol):
