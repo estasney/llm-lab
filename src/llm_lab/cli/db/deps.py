@@ -3,9 +3,9 @@ from typing import Annotated
 
 from sqlalchemy.orm import Session
 
-from llm_lab_runtime.database import require_current_schema
-from llm_lab_runtime.dependencies import Depends
-from llm_lab_runtime.settings import SettingsDep
+from llm_lab.database import require_current_schema
+from llm_lab.dependencies import Depends
+from llm_lab.settings import SettingsDep
 
 
 def get_database_session(settings: SettingsDep) -> Iterator[Session]:

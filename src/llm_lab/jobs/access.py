@@ -10,9 +10,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
 from pydantic import SecretStr
 
-from llm_lab_runtime.errors import CommandError
-from llm_lab_runtime.jobs.protocol import JobCode
-from llm_lab_runtime.settings import Settings
+from llm_lab.errors import CommandError
+from llm_lab.jobs.protocol import JobCode
+from llm_lab.settings import Settings
 
 
 @dataclass(frozen=True)

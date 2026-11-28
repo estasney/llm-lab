@@ -1,7 +1,7 @@
 from alembic import context
 from sqlalchemy import Engine
 
-from llm_lab_runtime.jobs.tables import JobTransitionRow
+from llm_lab.jobs.tables import JobTransitionRow
 
 match context.config.attributes.get("engine"):
     case Engine() as engine:

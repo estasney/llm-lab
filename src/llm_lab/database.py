@@ -5,12 +5,12 @@ from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Engine
 
-from llm_lab_runtime.errors import CommandError
+from llm_lab.errors import CommandError
 
 
 def build_migration_config(engine: Engine) -> Config:
     config = Config()
-    config.set_main_option("script_location", str(files("llm_lab_runtime").joinpath("migrations")))
+    config.set_main_option("script_location", str(files("llm_lab").joinpath("migrations")))
     config.attributes["engine"] = engine
     return config
 

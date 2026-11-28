@@ -9,9 +9,9 @@ from typing import assert_never
 import httpx
 from pydantic import BaseModel, Field, SecretStr
 
-from llm_lab_runtime.errors import CommandError
-from llm_lab_runtime.jobs.access import InstanceAccess, SshEndpoint
-from llm_lab_runtime.jobs.protocol import (
+from llm_lab.errors import CommandError
+from llm_lab.jobs.access import InstanceAccess, SshEndpoint
+from llm_lab.jobs.protocol import (
     Active,
     Completed,
     ExcludedCountries,
@@ -21,8 +21,8 @@ from llm_lab_runtime.jobs.protocol import (
     JobSpec,
     ResourceRequest,
 )
-from llm_lab_runtime.keyring_settings import SecretName
-from llm_lab_runtime.settings import Settings
+from llm_lab.keyring_settings import SecretName
+from llm_lab.settings import Settings
 
 
 class Offer(BaseModel):

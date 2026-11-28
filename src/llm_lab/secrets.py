@@ -1,8 +1,8 @@
 from pydantic import SecretStr
 
-from llm_lab_runtime.errors import CommandError
-from llm_lab_runtime.keyring_settings import KeyringEntry, SecretName, read_keyring_entry
-from llm_lab_runtime.settings import Settings
+from llm_lab.errors import CommandError
+from llm_lab.keyring_settings import KeyringEntry, SecretName, read_keyring_entry
+from llm_lab.settings import Settings
 
 
 def find_secret_entry(name: SecretName) -> KeyringEntry:

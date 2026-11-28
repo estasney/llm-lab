@@ -9,8 +9,8 @@ from sqlalchemy import URL, Engine, create_engine, event
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.pool import ConnectionPoolEntry
 
-from llm_lab_runtime.dependencies import Depends
-from llm_lab_runtime.keyring_settings import KeyringEntry, SecretName, SecretSettingsSource, read_keyring_password
+from llm_lab.dependencies import Depends
+from llm_lab.keyring_settings import KeyringEntry, SecretName, SecretSettingsSource, read_keyring_password
 
 
 def apply_sqlite_pragmas(dbapi_connection: DBAPIConnection, connection_record: ConnectionPoolEntry) -> None:

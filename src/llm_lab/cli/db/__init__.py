@@ -3,9 +3,9 @@ from typing import Annotated
 import typer
 from alembic import command
 
-from llm_lab_runtime.cli.dependent_typer import DependentTyper
-from llm_lab_runtime.database import build_migration_config, read_revision
-from llm_lab_runtime.settings import SettingsDep
+from llm_lab.cli.dependent_typer import DependentTyper
+from llm_lab.database import build_migration_config, read_revision
+from llm_lab.settings import SettingsDep
 
 app = DependentTyper(name="db", no_args_is_help=True, help="Manage the job database.")
 

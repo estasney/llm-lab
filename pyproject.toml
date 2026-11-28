@@ -25,11 +25,14 @@ runtime = [
 ]
 
 [project.scripts]
-llm-lab = "llm_lab_runtime.cli:app"
+llm-lab = "llm_lab.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "llm_lab"
 
 [tool.uv.sources]
 llm-lab-runtime = { workspace = true }

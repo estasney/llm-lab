@@ -6,8 +6,8 @@ from typing import Self
 import typer
 from typer.core import TyperCommand
 
-from llm_lab_runtime.dependencies import execute_plan, plan_call
-from llm_lab_runtime.errors import CommandError
+from llm_lab.dependencies import execute_plan, plan_call
+from llm_lab.errors import CommandError
 
 
 class DependentCommand:
