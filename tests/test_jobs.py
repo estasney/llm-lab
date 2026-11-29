@@ -36,6 +36,7 @@ from llm_lab.jobs.protocol import (
     Failed,
     JobCode,
     JobSpec,
+    OfferOrder,
     PlacementKind,
     ResourceRequest,
     Running,
@@ -52,7 +53,11 @@ from tests.conftest import run_cli
 @dataclass
 class FakeVast:
     offers: list[dict[str, float]] = field(
-        default_factory=lambda: [{"id": 12, "dph_total": 0.9}, {"id": 11, "dph_total": 0.4}]
+        default_factory=lambda: [
+            {"id": 11, "dph_total": 0.4, "dlperf_per_dphtotal": 50.0},
+            {"id": 12, "dph_total": 0.9, "dlperf_per_dphtotal": 90.0},
+            {"id": 13, "dph_total": 0.95, "dlperf_per_dphtotal": 70.0},
+        ]
     )
     unavailable_offers: set[int] = field(default_factory=set)
     actual_statuses: Iterator[str] = field(default_factory=lambda: iter(["loading", "running"]))
@@ -530,6 +535,30 @@ def test_submit_rents_the_next_offer_when_an_offer_is_not_available(workbench: W
     assert workbench.vast.rented_offers == [12]
 
 
+def test_submit_tries_the_offers_in_order_of_performance_per_dollar_when_the_request_sets_that_order(
+    workbench: Workbench,
+) -> None:
+    """
+    Arrange: a fake Vast.ai whose offer with the highest performance per dollar is not available to rent, and a job
+        spec whose placement sets the order to performance per dollar.
+    Act: submit the job.
+    Assert: the job is running, and the instance is from the offer with the next performance per dollar.
+    """
+    workbench.vast.unavailable_offers = {12}
+    placement = ResourceRequest(
+        kind=PlacementKind.resources,
+        gpu_name="RTX 4090",
+        gpu_count=1,
+        max_dollars_per_hour=1.0,
+        order=OfferOrder.performance_per_dollar,
+    )
+
+    record = workbench.orchestrator.submit(build_spec(placement))
+
+    assert isinstance(record.status, Running)
+    assert workbench.vast.rented_offers == [13]
+
+
 def test_submit_with_an_explicit_offer_rents_that_offer_without_a_search(workbench: Workbench) -> None:
     """
     Arrange: a job spec whose placement is an explicit offer.
@@ -870,8 +899,34 @@ def test_offer_query_filters_on_cuda_13_unless_the_request_sets_another_floor() 
         ({"countries": {"exclude": ["CN"]}}, {"geolocation": {"notin": ["CN"]}}),
         ({"datacenter_only": True}, {"datacenter": {"eq": True}}),
         ({"min_duration_hours": 48}, {"duration": {"gte": 172800}}),
+        ({"gpu_name": ["RTX 4090", "RTX 5090"]}, {"gpu_name": {"in": ["RTX 4090", "RTX 5090"]}}),
+        (
+            {"min_gpu_ram_gb": 24, "min_compute_capability": 8.9, "min_reliability": 0.98},
+            {"gpu_ram": {"gte": 24000}, "compute_cap": {"gte": 890}, "reliability": {"gte": 0.98}},
+        ),
+        (
+            {"min_download_mbps": 500, "min_upload_mbps": 100},
+            {"inet_down": {"gte": 500}, "inet_up": {"gte": 100}},
+        ),
+        (
+            {"min_cpu_ram_gb": 64, "min_cpu_cores": 16, "min_disk_mb_per_second": 1000},
+            {"cpu_ram": {"gte": 64000}, "cpu_cores": {"gte": 16}, "disk_bw": {"gte": 1000}},
+        ),
+        ({"order": "performance_per_dollar"}, {"order": [["dlperf_per_dphtotal", "desc"]]}),
     ],
-    ids=["no-filters", "price-parts", "include-countries", "exclude-countries", "datacenter-only", "min-duration"],
+    ids=[
+        "no-filters",
+        "price-parts",
+        "include-countries",
+        "exclude-countries",
+        "datacenter-only",
+        "min-duration",
+        "gpu-names",
+        "gpu-floors",
+        "network-floors",
+        "host-floors",
+        "performance-order",
+    ],
 )
 def test_offer_query_adds_a_clause_for_each_optional_filter_of_the_request(
     update: dict[str, object], expected: dict[str, object]

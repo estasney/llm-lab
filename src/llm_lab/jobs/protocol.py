@@ -17,6 +17,11 @@ class PlacementKind(StrEnum):
     offer = "offer"
 
 
+class OfferOrder(StrEnum):
+    price = "price"
+    performance_per_dollar = "performance_per_dollar"
+
+
 class JobCondition(StrEnum):
     pending = "pending"
     running = "running"
@@ -26,6 +31,7 @@ class JobCondition(StrEnum):
 
 
 type JobName = Annotated[str, Field(pattern=r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")]
+type GpuName = Annotated[str, Field(min_length=1)]
 type EnvironmentName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
 type CountryCode = Annotated[
     CountryAlpha2,
@@ -50,8 +56,37 @@ class ResourceRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal[PlacementKind.resources]
-    gpu_name: Annotated[str, Field(min_length=1)]
+    gpu_name: GpuName | Annotated[tuple[GpuName, ...], Field(min_length=1)] = Field(
+        description="GPU model, or a list of GPU models. With a list, the host must have one of them."
+    )
     gpu_count: PositiveInt
+    min_gpu_ram_gb: PositiveFloat | None = Field(default=None, description="Minimum VRAM of each GPU in GB.")
+    min_compute_capability: PositiveFloat | None = Field(
+        default=None,
+        description="Minimum CUDA compute capability of the GPU. For FP16 tensor cores, use 7.0 (V100 and newer). "
+        "For INT8 tensor cores, use 7.5 (RTX 20 series, T4 and newer). For native BF16 and TF32, use 8.0 (A100, "
+        "RTX 30 series and newer). For native FP8, use 8.9 (RTX 40 series, L4, L40, H100 and newer). For native "
+        "NVFP4, use 10.0 (B200, RTX 50 series).",
+    )
+    min_reliability: Annotated[float, Field(gt=0, le=1)] | None = Field(
+        default=None, description="Minimum reliability score of the host, from 0 to 1."
+    )
+    min_download_mbps: PositiveFloat | None = Field(
+        default=None, description="Minimum internet download speed of the host in Mb/s."
+    )
+    min_upload_mbps: PositiveFloat | None = Field(
+        default=None, description="Minimum internet upload speed of the host in Mb/s."
+    )
+    min_cpu_ram_gb: PositiveFloat | None = Field(default=None, description="Minimum RAM of the host in GB.")
+    min_cpu_cores: PositiveInt | None = Field(default=None, description="Minimum number of virtual CPUs.")
+    min_disk_mb_per_second: PositiveFloat | None = Field(
+        default=None, description="Minimum disk read speed of the host in MB/s."
+    )
+    order: OfferOrder = Field(
+        default=OfferOrder.price,
+        description="Order in which the job tries the offers: lowest total hourly price first, or highest deep "
+        "learning performance per dollar first.",
+    )
     max_dollars_per_hour: PositiveFloat = Field(
         description="Ceiling on the total hourly price, which is the compute price plus the storage price for disk_gb."
     )

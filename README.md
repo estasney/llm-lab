@@ -25,6 +25,15 @@ A job manifest is a YAML file with these fields:
 
 Without `project`, the command runs as written and the image must hold all code.
 
+A `placement` of kind `resources` needs `gpu_name`, `gpu_count` and `max_dollars_per_hour`. `gpu_name` is one GPU model or a list of GPU models, and with a list the host must have one of them. These fields are optional:
+
+- `min_gpu_ram_gb`: minimum VRAM of each GPU.
+- `min_compute_capability`: minimum CUDA compute capability. For FP16 tensor cores, use 7.0 (V100 and newer). For INT8 tensor cores, use 7.5 (RTX 20 series, T4 and newer). For native BF16 and TF32, use 8.0 (A100, RTX 30 series and newer). For native FP8, use 8.9 (RTX 40 series, L4, L40, H100 and newer). For native NVFP4, use 10.0 (B200, RTX 50 series).
+- `min_reliability`: minimum reliability score of the host, from 0 to 1.
+- `min_download_mbps` and `min_upload_mbps`: minimum network speed.
+- `min_cpu_ram_gb`, `min_cpu_cores` and `min_disk_mb_per_second`: minimum host RAM, virtual CPU count and disk read speed.
+- `order`: `price` (default) tries the offer with the lowest total hourly price first, and `performance_per_dollar` tries the offer with the highest deep learning performance per dollar first.
+
 `schemas/job.schema.json` is the JSON schema of a manifest. To let your IDE validate a manifest, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/job.schema.json` on the first line of the manifest, or write the schema to a local file with `llm-lab jobs schema`. After you change the manifest model, run `llm-lab jobs schema > schemas/job.schema.json`. A test fails when the file is out of date.
 
 ## Jobs with a project
@@ -48,7 +57,7 @@ Your machine needs `uv`, `ssh` and `rsync`.
 
 ## Lifecycle
 
-1. `llm-lab jobs submit <manifest>` rents the offer with the lowest price that fits the placement and records the job.
+1. `llm-lab jobs submit <manifest>` rents the first offer that fits the placement, in the order that the placement sets, and records the job.
 2. The job writes its exit code to the instance log. Run `llm-lab jobs status <name>` to record the result and destroy the instance. If you do not, the instance destroys itself after `ttl_seconds_after_finished`.
 3. `llm-lab jobs list`, `llm-lab jobs history <name>` and `llm-lab jobs sync` show and refresh the recorded jobs.
 
