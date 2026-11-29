@@ -19,6 +19,7 @@ from llm_lab.jobs.protocol import (
     Halted,
     IncludedCountries,
     JobSpec,
+    OfferOrder,
     ResourceRequest,
 )
 from llm_lab.keyring_settings import SecretName
@@ -28,6 +29,7 @@ from llm_lab.settings import Settings
 class Offer(BaseModel):
     id: int
     dph_total: float
+    dlperf_per_dphtotal: float
 
 
 class OfferPage(BaseModel):
@@ -83,6 +85,30 @@ def build_offer_query(request: ResourceRequest, disk_gb: float, limit: int) -> d
         "inet_down_cost": request.max_download_dollars_per_gb,
         "inet_up_cost": request.max_upload_dollars_per_gb,
     }
+    floors = {
+        "gpu_ram": None if request.min_gpu_ram_gb is None else request.min_gpu_ram_gb * 1000,
+        "compute_cap": None if request.min_compute_capability is None else round(request.min_compute_capability * 100),
+        "reliability": request.min_reliability,
+        "inet_down": request.min_download_mbps,
+        "inet_up": request.min_upload_mbps,
+        "cpu_ram": None if request.min_cpu_ram_gb is None else request.min_cpu_ram_gb * 1000,
+        "cpu_cores": request.min_cpu_cores,
+        "disk_bw": request.min_disk_mb_per_second,
+    }
+    match request.gpu_name:
+        case str() as name:
+            gpu_name = {"eq": name}
+        case tuple() as names:
+            gpu_name = {"in": list(names)}
+        case _:
+            assert_never(request.gpu_name)
+    match request.order:
+        case OfferOrder.price:
+            order = ["dph_total", "asc"]
+        case OfferOrder.performance_per_dollar:
+            order = ["dlperf_per_dphtotal", "desc"]
+        case _:
+            assert_never(request.order)
     match request.countries:
         case IncludedCountries(include=codes):
             location = {"geolocation": {"in": list(codes)}}
@@ -94,11 +120,12 @@ def build_offer_query(request: ResourceRequest, disk_gb: float, limit: int) -> d
             assert_never(request.countries)
     return {
         **{field: {"lte": ceiling} for field, ceiling in ceilings.items() if ceiling is not None},
+        **{field: {"gte": floor} for field, floor in floors.items() if floor is not None},
         **location,
         **({"datacenter": {"eq": True}} if request.datacenter_only else {}),
         **({} if request.min_duration_hours is None else {"duration": {"gte": request.min_duration_hours * 3600}}),
         "cuda_max_good": {"gte": request.min_cuda},
-        "gpu_name": {"eq": request.gpu_name},
+        "gpu_name": gpu_name,
         "num_gpus": {"eq": request.gpu_count},
         "disk_space": {"gte": disk_gb},
         "dph_total": {"lte": request.max_dollars_per_hour},
@@ -109,7 +136,7 @@ def build_offer_query(request: ResourceRequest, disk_gb: float, limit: int) -> d
         "direct_port_count": {"gte": 1},
         "allocated_storage": disk_gb,
         "type": "ondemand",
-        "order": [["dph_total", "asc"]],
+        "order": [order],
         "limit": limit,
     }
 
@@ -210,7 +237,14 @@ class VastInstanceProvider:
                 )
                 self.require_success(response)
                 offers = OfferPage.model_validate_json(response.content).offers
-                return [offer.id for offer in sorted(offers, key=lambda offer: offer.dph_total)]
+                match request.order:
+                    case OfferOrder.price:
+                        ordered = sorted(offers, key=lambda offer: offer.dph_total)
+                    case OfferOrder.performance_per_dollar:
+                        ordered = sorted(offers, key=lambda offer: offer.dlperf_per_dphtotal, reverse=True)
+                    case _:
+                        assert_never(request.order)
+                return [offer.id for offer in ordered]
             case _:
                 assert_never(spec.placement)
 

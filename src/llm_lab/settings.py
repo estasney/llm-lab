@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     )
     vast_offer_limit: PositiveInt = Field(
         default=10,
-        description="Maximum number of offers that one search returns. A job tries them in order of price.",
+        description="Maximum number of offers that one search returns. A job tries them in the order that the placement sets.",
         examples=[10],
     )
     vast_log_tail_lines: PositiveInt = Field(

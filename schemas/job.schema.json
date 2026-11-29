@@ -300,6 +300,10 @@
       "title": "ExplicitOffer",
       "type": "object"
     },
+    "GpuName": {
+      "minLength": 1,
+      "type": "string"
+    },
     "IncludedCountries": {
       "additionalProperties": false,
       "properties": {
@@ -318,6 +322,14 @@
       "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
       "type": "string"
     },
+    "OfferOrder": {
+      "enum": [
+        "price",
+        "performance_per_dollar"
+      ],
+      "title": "OfferOrder",
+      "type": "string"
+    },
     "ResourceRequest": {
       "additionalProperties": false,
       "properties": {
@@ -327,14 +339,143 @@
           "type": "string"
         },
         "gpu_name": {
-          "minLength": 1,
-          "title": "Gpu Name",
-          "type": "string"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuName"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/GpuName"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "description": "GPU model, or a list of GPU models. With a list, the host must have one of them.",
+          "title": "Gpu Name"
         },
         "gpu_count": {
           "exclusiveMinimum": 0,
           "title": "Gpu Count",
           "type": "integer"
+        },
+        "min_gpu_ram_gb": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum VRAM of each GPU in GB.",
+          "title": "Min Gpu Ram Gb"
+        },
+        "min_compute_capability": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum CUDA compute capability of the GPU. A GPU with 8.9 or higher has native FP8.",
+          "title": "Min Compute Capability"
+        },
+        "min_reliability": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum reliability score of the host, from 0 to 1.",
+          "title": "Min Reliability"
+        },
+        "min_download_mbps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum internet download speed of the host in Mb/s.",
+          "title": "Min Download Mbps"
+        },
+        "min_upload_mbps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum internet upload speed of the host in Mb/s.",
+          "title": "Min Upload Mbps"
+        },
+        "min_cpu_ram_gb": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum RAM of the host in GB.",
+          "title": "Min Cpu Ram Gb"
+        },
+        "min_cpu_cores": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum number of virtual CPUs.",
+          "title": "Min Cpu Cores"
+        },
+        "min_disk_mb_per_second": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Minimum disk read speed of the host in MB/s.",
+          "title": "Min Disk Mb Per Second"
+        },
+        "order": {
+          "$ref": "#/$defs/OfferOrder",
+          "default": "price",
+          "description": "Order in which the job tries the offers: lowest total hourly price first, or highest deep learning performance per dollar first."
         },
         "max_dollars_per_hour": {
           "description": "Ceiling on the total hourly price, which is the compute price plus the storage price for disk_gb.",
