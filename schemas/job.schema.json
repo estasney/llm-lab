@@ -672,7 +672,7 @@
         }
       ],
       "default": null,
-      "description": "Time limit in seconds for the command. When the limit ends, the instance stops the command, which then reports the exit code 124, or 137 if the command did not stop. Set it for a command that does not end, such as a model server. Without it, the command has no time limit.",
+      "description": "Time limit in seconds for the command. Without it, the command has no time limit.",
       "title": "Max Lifetime Seconds"
     },
     "placement": {
