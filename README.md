@@ -28,7 +28,7 @@ Without `project`, the command runs as written and the image must hold all code.
 A `placement` of kind `resources` needs `gpu_name`, `gpu_count` and `max_dollars_per_hour`. `gpu_name` is one GPU model or a list of GPU models, and with a list the host must have one of them. These fields are optional:
 
 - `min_gpu_ram_gb`: minimum VRAM of each GPU.
-- `min_compute_capability`: minimum CUDA compute capability. A GPU with 8.9 or higher has native FP8.
+- `min_compute_capability`: minimum CUDA compute capability. The values are 6.1 (Pascal: GTX 10 series), 7.0 (Volta: V100), 7.5 (Turing: RTX 20 series, T4), 8.0 (Ampere: A100), 8.6 (Ampere: RTX 30 series, A10, A40), 8.9 (Ada Lovelace: RTX 40 series, L4, L40), 9.0 (Hopper: H100), 10.0 (Blackwell: B200) and 12.0 (Blackwell: RTX 50 series). A GPU with 8.9 or higher has native FP8.
 - `min_reliability`: minimum reliability score of the host, from 0 to 1.
 - `min_download_mbps` and `min_upload_mbps`: minimum network speed.
 - `min_cpu_ram_gb`, `min_cpu_cores` and `min_disk_mb_per_second`: minimum host RAM, virtual CPU count and disk read speed.

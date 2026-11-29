@@ -63,7 +63,10 @@ class ResourceRequest(BaseModel):
     min_gpu_ram_gb: PositiveFloat | None = Field(default=None, description="Minimum VRAM of each GPU in GB.")
     min_compute_capability: PositiveFloat | None = Field(
         default=None,
-        description="Minimum CUDA compute capability of the GPU. A GPU with 8.9 or higher has native FP8.",
+        description="Minimum CUDA compute capability of the GPU. The values are 6.1 (Pascal: GTX 10 series), "
+        "7.0 (Volta: V100), 7.5 (Turing: RTX 20 series, T4), 8.0 (Ampere: A100), 8.6 (Ampere: RTX 30 series, A10, "
+        "A40), 8.9 (Ada Lovelace: RTX 40 series, L4, L40), 9.0 (Hopper: H100), 10.0 (Blackwell: B200) and 12.0 "
+        "(Blackwell: RTX 50 series). A GPU with 8.9 or higher has native FP8.",
     )
     min_reliability: Annotated[float, Field(gt=0, le=1)] | None = Field(
         default=None, description="Minimum reliability score of the host, from 0 to 1."
