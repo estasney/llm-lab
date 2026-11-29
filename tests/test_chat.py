@@ -80,7 +80,7 @@ def build_weather_tool() -> FunctionTool:
         pytest.param(
             [UserMessage(content="Hello")],
             [],
-            {"model": "served", "messages": [{"role": "user", "content": "Hello"}], "tools": []},
+            {"model": "served", "messages": [{"role": "user", "content": "Hello"}]},
             id="one user message",
         ),
         pytest.param(
@@ -99,7 +99,6 @@ def build_weather_tool() -> FunctionTool:
                     {"role": "assistant", "content": "Paris"},
                     {"role": "user", "content": "And of Spain?"},
                 ],
-                "tools": [],
             },
             id="conversation with a system message",
         ),
@@ -137,7 +136,8 @@ def test_chat_model_posts_the_messages_and_the_tools(
     """
     Arrange: a chat model whose server replies with one choice that stopped by itself.
     Act: complete the messages with the tools.
-    Assert: the request posts the served model, the messages and the tools to the chat completions path.
+    Assert: the request posts the served model, the messages and the tools to the chat completions path, and has no
+        tools field when there are no tools.
     """
     requests: list[httpx2.Request] = []
     response = httpx2.Response(200, json=build_completion([build_choice("Hi", "stop")]))
