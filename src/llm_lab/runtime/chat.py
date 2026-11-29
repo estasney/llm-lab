@@ -69,7 +69,7 @@ class Completion(BaseModel):
 
 class ChatModel(Protocol):
     async def complete(
-        self, messages: Sequence[ChatMessage], tools: Sequence[FunctionTool] = (), *, thinking: bool | None = None
+        self, messages: Sequence[ChatMessage], tools: Sequence[FunctionTool] = (), **request_fields: JsonValue
     ) -> Completion: ...
 
 
@@ -179,12 +179,12 @@ class OpenAIChatModel:
         self.model = model
 
     async def complete(
-        self, messages: Sequence[ChatMessage], tools: Sequence[FunctionTool] = (), *, thinking: bool | None = None
+        self, messages: Sequence[ChatMessage], tools: Sequence[FunctionTool] = (), **request_fields: JsonValue
     ) -> Completion:
         completion = await self.client.chat.completions.create(
             model=self.model,
             messages=[to_openai_message(message) for message in messages],
             tools=[to_openai_tool(tool) for tool in tools] or omit,
-            extra_body=None if thinking is None else {"chat_template_kwargs": {"enable_thinking": thinking}},
+            extra_body=request_fields,
         )
         return Completion(message=from_openai_choices(completion.choices), usage=from_openai_usage(completion.usage))
