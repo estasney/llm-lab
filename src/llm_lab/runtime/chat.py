@@ -44,6 +44,7 @@ class UserMessage(BaseModel):
 class AssistantMessage(BaseModel):
     role: Literal["assistant"] = "assistant"
     content: str | None = None
+    reasoning: str | None = None
     tool_calls: list[ToolCall] = []
 
 
@@ -124,18 +125,38 @@ def from_openai_tool_call(call: ChatCompletionMessageToolCallUnion) -> ToolCall:
             raise ValueError(f"expected a function tool call, got {call!r}")
 
 
+def from_vllm_reasoning(message: ChatCompletionMessage) -> str | None:
+    match message.model_extra:
+        case {"reasoning": str() as reasoning}:
+            return reasoning
+        case {"reasoning": None} | None:
+            return None
+        case {"reasoning": reasoning}:
+            raise ValueError(f"expected the reasoning of the reply as text, got {reasoning!r}")
+        case _:
+            return None
+
+
 def from_openai_choices(choices: list[Choice]) -> AssistantMessage:
     match choices:
         case [
-            Choice(finish_reason="stop", message=ChatCompletionMessage(content=str() as content, tool_calls=None | []))
-        ]:
-            return AssistantMessage(content=content)
-        case [
             Choice(
-                finish_reason="tool_calls", message=ChatCompletionMessage(content=content, tool_calls=[_, *_] as calls)
+                finish_reason="stop",
+                message=ChatCompletionMessage(content=str() as content, tool_calls=None | []) as message,
             )
         ]:
-            return AssistantMessage(content=content, tool_calls=[from_openai_tool_call(call) for call in calls])
+            return AssistantMessage(content=content, reasoning=from_vllm_reasoning(message))
+        case [
+            Choice(
+                finish_reason="tool_calls",
+                message=ChatCompletionMessage(content=content, tool_calls=[_, *_] as calls) as message,
+            )
+        ]:
+            return AssistantMessage(
+                content=content,
+                reasoning=from_vllm_reasoning(message),
+                tool_calls=[from_openai_tool_call(call) for call in calls],
+            )
         case _:
             raise ValueError(f"expected one reply that stopped by itself or called tools, got {choices!r}")
 
