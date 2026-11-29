@@ -132,3 +132,41 @@ def destroy_job(name: JobNameArgument, orchestrator: JobOrchestratorDep, *, down
 def open_job_shell(name: JobNameArgument, orchestrator: JobOrchestratorDep, access: JobAccessStoreDep) -> None:
     command = access.build_ssh_command(name, orchestrator.find_ssh_endpoint(name))
     os.execvp(command[0], command)
+
+
+type RemotePortOption = Annotated[
+    int,
+    typer.Option("--remote-port", min=1, max=65535, help="Port on the loopback interface of the instance."),
+]
+type LocalPortOption = Annotated[
+    int,
+    typer.Option("--local-port", min=1, max=65535, help="Port on the loopback interface of this machine."),
+]
+
+
+@app.command("forward", help="Forward a local port through SSH to a port on the instance of a running job.")
+def forward_job_port(
+    name: JobNameArgument,
+    orchestrator: JobOrchestratorDep,
+    access: JobAccessStoreDep,
+    *,
+    remote_port: RemotePortOption = 8000,
+    local_port: LocalPortOption = 8000,
+) -> None:
+    *ssh, host = access.build_ssh_command(name, orchestrator.find_ssh_endpoint(name))
+    command = [
+        *ssh,
+        "-N",
+        "-L",
+        f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        host,
+    ]
+    typer.echo(
+        f"Forwarding http://127.0.0.1:{local_port} to port {remote_port} of job {name}. Press Ctrl+C to stop.",
+        err=True,
+    )
+    os.execvp(command[0], command)

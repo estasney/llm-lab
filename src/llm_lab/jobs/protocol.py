@@ -139,6 +139,12 @@ class JobSpec(BaseModel):
     secret_environment: tuple[SecretName, ...] = ()
     disk_gb: PositiveFloat
     ttl_seconds_after_finished: PositiveInt
+    max_lifetime_seconds: PositiveInt | None = Field(
+        default=None,
+        description="Time limit in seconds for the command. When the limit ends, the instance stops the command, "
+        "which then reports the exit code 124, or 137 if the command did not stop. Set it for a command that does "
+        "not end, such as a model server. Without it, the command has no time limit.",
+    )
     placement: Annotated[ResourceRequest | ExplicitOffer, Field(discriminator="kind")]
     artifacts_directory: Annotated[str, Field(pattern=r"^/")] | None = None
 

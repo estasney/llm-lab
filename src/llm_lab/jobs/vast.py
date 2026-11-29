@@ -144,11 +144,11 @@ def build_offer_query(request: ResourceRequest, disk_gb: float, limit: int) -> d
 def build_job_command(spec: JobSpec, settings: Settings) -> str:
     match spec.project:
         case None:
-            return shlex.join(spec.command)
+            command = shlex.join(spec.command)
         case Path():
             directory = shlex.quote(settings.job_code_directory.rstrip("/"))
             wait = f"until ls {directory}/*.whl >/dev/null 2>&1; do sleep 1; done"
-            return " && ".join(
+            command = " && ".join(
                 [
                     f"mkdir -p {directory}",
                     f"timeout {settings.job_code_timeout_seconds} sh -c {shlex.quote(wait)}",
@@ -157,6 +157,13 @@ def build_job_command(spec: JobSpec, settings: Settings) -> str:
             )
         case _:
             assert_never(spec.project)
+    match spec.max_lifetime_seconds:
+        case None:
+            return command
+        case int() as seconds:
+            return f"timeout -k {settings.job_stop_timeout_seconds} {seconds} sh -c {shlex.quote(command)}"
+        case _:
+            assert_never(spec.max_lifetime_seconds)
 
 
 def build_instance_request(
