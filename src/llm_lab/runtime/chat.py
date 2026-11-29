@@ -1,7 +1,7 @@
 from collections.abc import Callable, Sequence
 from typing import Annotated, Literal, Protocol, assert_never
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, omit
 from openai.types import CompletionUsage
 from openai.types.chat import (
     ChatCompletionFunctionToolParam,
@@ -159,6 +159,6 @@ class OpenAIChatModel:
         completion = await self.client.chat.completions.create(
             model=self.model,
             messages=[to_openai_message(message) for message in messages],
-            tools=[to_openai_tool(tool) for tool in tools],
+            tools=[to_openai_tool(tool) for tool in tools] or omit,
         )
         return Completion(message=from_openai_choices(completion.choices), usage=from_openai_usage(completion.usage))
