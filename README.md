@@ -42,6 +42,8 @@ A change to the code of a job needs no new image. The job record stores the SHA-
 
 The wheel holds only the files that the build backend of the project includes. The instance resolves the dependencies from the metadata of the wheel, so it does not use the lock file of the project. Give exact versions in the dependencies of the project if a job must use them.
 
+To log the progress of a set of rows, request `ProgressReporterDep` from `llm_lab.runtime.deps` and process the rows in `async with reporter.track(label, total) as tracker`. Call `tracker.record_accepted()` or `tracker.record_rejected()` for each row. The reporter logs a start line, a line with the counts, the rate and the remaining time every `LLM_LAB_PROGRESS_INTERVAL_SECONDS` (default 30), and a final line when the block ends. The job must configure logging at the INFO level to show these lines.
+
 If the wheel does not reach the instance in `LLM_LAB_JOB_CODE_TIMEOUT_SECONDS` (default 900), `jobs submit` destroys the instance and records the job as aborted. If your machine stops during the wait, the instance reports the exit code 124 after the same time and destroys itself after `ttl_seconds_after_finished`.
 
 Your machine needs `uv`, `ssh` and `rsync`.

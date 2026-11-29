@@ -33,6 +33,12 @@ class RuntimeSettings(BaseSettings):
         examples=[60],
     )
 
+    progress_interval_seconds: PositiveFloat = Field(
+        default=30,
+        description="Delay in seconds between two progress log lines of a tracked set of rows.",
+        examples=[30],
+    )
+
     @property
     def vllm_base_url(self) -> str:
         return f"http://127.0.0.1:{self.vllm_port}"
