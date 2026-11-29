@@ -29,9 +29,17 @@ def build_function_call(call_id: str, name: str, arguments: str) -> dict[str, Js
 
 
 def build_choice(
-    content: str | None, finish_reason: str, tool_calls: list[JsonValue] | None = None
+    content: str | None,
+    finish_reason: str,
+    tool_calls: list[JsonValue] | None = None,
+    extra_fields: dict[str, JsonValue] | None = None,
 ) -> dict[str, JsonValue]:
-    message: dict[str, JsonValue] = {"role": "assistant", "content": content, "tool_calls": tool_calls}
+    message: dict[str, JsonValue] = {
+        "role": "assistant",
+        "content": content,
+        "tool_calls": tool_calls,
+        **(extra_fields or {}),
+    }
     return {"index": 0, "message": message, "finish_reason": finish_reason}
 
 
@@ -136,8 +144,8 @@ def test_chat_model_posts_the_messages_and_the_tools(
     """
     Arrange: a chat model whose server replies with one choice that stopped by itself.
     Act: complete the messages with the tools.
-    Assert: the request posts the served model, the messages and the tools to the chat completions path, and has no
-        tools field when there are no tools.
+    Assert: the request posts the served model, the messages and the tools to the chat completions path, has no
+        tools field when there are no tools, and has no other fields.
     """
     requests: list[httpx2.Request] = []
     response = httpx2.Response(200, json=build_completion([build_choice("Hi", "stop")]))
@@ -150,11 +158,66 @@ def test_chat_model_posts_the_messages_and_the_tools(
     assert actual == expected_body, f"Expected {expected_body}, got {actual}"
 
 
+def test_chat_model_posts_extra_keyword_arguments_as_request_fields() -> None:
+    """
+    Arrange: a chat model whose server replies with one choice that stopped by itself.
+    Act: complete one user message with extra keyword arguments.
+    Assert: the request posts each extra keyword argument as a field of the request body.
+    """
+    requests: list[httpx2.Request] = []
+    response = httpx2.Response(200, json=build_completion([build_choice("Hi", "stop")]))
+    messages = [UserMessage(content="Hello")]
+
+    run_with_client(
+        response,
+        lambda client: OpenAIChatModel(client, "served").complete(
+            messages, temperature=0.7, top_k=20, chat_template_kwargs={"enable_thinking": False}
+        ),
+        requests,
+    )
+
+    [request] = requests
+    actual = json.loads(request.content)
+    expected = {
+        "model": "served",
+        "messages": [{"role": "user", "content": "Hello"}],
+        "temperature": 0.7,
+        "top_k": 20,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    assert actual == expected, f"Expected {expected}, got {actual}"
+
+
 @pytest.mark.parametrize(
     ("choice", "expected_message"),
     [
         pytest.param(build_choice("Hi", "stop"), AssistantMessage(content="Hi"), id="text reply"),
         pytest.param(build_choice("", "stop", []), AssistantMessage(content=""), id="empty reply"),
+        pytest.param(
+            build_choice("Hi", "stop", extra_fields={"reasoning": "The user greets me."}),
+            AssistantMessage(content="Hi", reasoning="The user greets me."),
+            id="text reply with reasoning",
+        ),
+        pytest.param(
+            build_choice("Hi", "stop", extra_fields={"reasoning": None}),
+            AssistantMessage(content="Hi"),
+            id="text reply with thinking off",
+        ),
+        pytest.param(
+            build_choice(
+                None,
+                "tool_calls",
+                [build_function_call("call-1", "get_weather", '{"city": "Oslo"}')],
+                {"reasoning": "I need the weather."},
+            ),
+            AssistantMessage(
+                reasoning="I need the weather.",
+                tool_calls=[
+                    ToolCall(id="call-1", function=FunctionCall(name="get_weather", arguments={"city": "Oslo"}))
+                ],
+            ),
+            id="tool call with reasoning",
+        ),
         pytest.param(
             build_choice(None, "tool_calls", [build_function_call("call-1", "get_weather", '{"city": "Oslo"}')]),
             AssistantMessage(
@@ -191,7 +254,8 @@ def test_chat_model_returns_the_reply_and_the_usage(
     Arrange: a chat model whose server replies with one choice that stopped by itself or called tools, and reports
         the token usage.
     Act: complete one user message.
-    Assert: the result has the reply as an assistant message with parsed tool calls, and the token usage.
+    Assert: the result has the reply as an assistant message with its reasoning and parsed tool calls, and the token
+        usage.
     """
     response = httpx2.Response(200, json=build_completion([choice]))
     messages = [UserMessage(content="Hello")]
@@ -214,6 +278,13 @@ def test_chat_model_returns_the_reply_and_the_usage(
             httpx2.Response(200, json=build_completion([build_choice(None, "stop")])),
             pytest.raises(ValueError),
             id="reply without content",
+        ),
+        pytest.param(
+            httpx2.Response(
+                200, json=build_completion([build_choice("Hi", "stop", extra_fields={"reasoning": ["step"]})])
+            ),
+            pytest.raises(ValueError),
+            id="reasoning that is not text",
         ),
         pytest.param(
             httpx2.Response(200, json=build_completion([build_choice(None, "tool_calls", [])])),
