@@ -1139,9 +1139,10 @@ def test_cli_forwards_a_local_port_to_a_port_of_the_instance_through_the_job_ssh
     """
     Arrange: a submitted job, a replacement for os.execvp that records its arguments, and a CLI that uses the fake
         Vast.ai.
-    Act: run the forward command of the CLI with a remote port and a local port.
+    Act: run the forward command of the CLI with a local port and without a remote port.
     Assert: the command exits with code 0, prints the local address, and runs the ssh command of the job without a
-        remote command, with a forward between the two loopback ports that must succeed, and with keepalive messages.
+        remote command, with a forward from the local port to the remote port of the settings that must succeed, and
+        with keepalive messages.
     """
     workbench.orchestrator.submit(build_spec())
     executed: list[list[str]] = []
@@ -1156,7 +1157,7 @@ def test_cli_forwards_a_local_port_to_a_port_of_the_instance_through_the_job_ssh
 
     forward = CliRunner().invoke(
         overridden,
-        ["jobs", "forward", "train", "--remote-port", "8000", "--local-port", "8123"],
+        ["jobs", "forward", "train", "--local-port", "8123"],
         catch_exceptions=False,
     )
 

@@ -15,6 +15,7 @@ from llm_lab.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep
 from llm_lab.cli.yaml_files import reading_yaml_file
 from llm_lab.jobs.protocol import Aborted, Failed, JobRecord, JobSpec, Pending, Running, Succeeded
 from llm_lab.jobs.tables import JobTransitionRow, select_latest_transitions
+from llm_lab.settings import get_settings
 
 app = DependentTyper(name="jobs", no_args_is_help=True, help="Run jobs on Vast.ai.")
 
@@ -136,11 +137,23 @@ def open_job_shell(name: JobNameArgument, orchestrator: JobOrchestratorDep, acce
 
 type RemotePortOption = Annotated[
     int,
-    typer.Option("--remote-port", min=1, max=65535, help="Port on the loopback interface of the instance."),
+    typer.Option(
+        "--remote-port",
+        min=1,
+        max=65535,
+        help="Port on the loopback interface of the instance. The default is the setting job_forward_remote_port.",
+        default_factory=lambda: get_settings().job_forward_remote_port,
+    ),
 ]
 type LocalPortOption = Annotated[
     int,
-    typer.Option("--local-port", min=1, max=65535, help="Port on the loopback interface of this machine."),
+    typer.Option(
+        "--local-port",
+        min=1,
+        max=65535,
+        help="Port on the loopback interface of this machine. The default is the setting job_forward_local_port.",
+        default_factory=lambda: get_settings().job_forward_local_port,
+    ),
 ]
 
 
@@ -150,8 +163,8 @@ def forward_job_port(
     orchestrator: JobOrchestratorDep,
     access: JobAccessStoreDep,
     *,
-    remote_port: RemotePortOption = 8000,
-    local_port: LocalPortOption = 8000,
+    remote_port: RemotePortOption,
+    local_port: LocalPortOption,
 ) -> None:
     *ssh, host = access.build_ssh_command(name, orchestrator.find_ssh_endpoint(name))
     command = [
