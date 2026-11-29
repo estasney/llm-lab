@@ -144,8 +144,8 @@ def test_chat_model_posts_the_messages_and_the_tools(
     """
     Arrange: a chat model whose server replies with one choice that stopped by itself.
     Act: complete the messages with the tools.
-    Assert: the request posts the served model, the messages and the tools to the chat completions path, and has no
-        tools field when there are no tools.
+    Assert: the request posts the served model, the messages and the tools to the chat completions path, has no
+        tools field when there are no tools, and has no chat template arguments.
     """
     requests: list[httpx2.Request] = []
     response = httpx2.Response(200, json=build_completion([build_choice("Hi", "stop")]))
@@ -156,6 +156,31 @@ def test_chat_model_posts_the_messages_and_the_tools(
     actual = json.loads(request.content)
     assert request.url == "http://vllm/v1/chat/completions", f"Expected the chat completions path, got {request.url}"
     assert actual == expected_body, f"Expected {expected_body}, got {actual}"
+
+
+@pytest.mark.parametrize("thinking", [True, False])
+def test_chat_model_posts_the_thinking_choice_to_the_chat_template(*, thinking: bool) -> None:
+    """
+    Arrange: a chat model whose server replies with one choice that stopped by itself.
+    Act: complete one user message with thinking turned on or off.
+    Assert: the request posts the choice as the enable_thinking argument of the chat template.
+    """
+    requests: list[httpx2.Request] = []
+    response = httpx2.Response(200, json=build_completion([build_choice("Hi", "stop")]))
+    messages = [UserMessage(content="Hello")]
+
+    run_with_client(
+        response, lambda client: OpenAIChatModel(client, "served").complete(messages, thinking=thinking), requests
+    )
+
+    [request] = requests
+    actual = json.loads(request.content)
+    expected = {
+        "model": "served",
+        "messages": [{"role": "user", "content": "Hello"}],
+        "chat_template_kwargs": {"enable_thinking": thinking},
+    }
+    assert actual == expected, f"Expected {expected}, got {actual}"
 
 
 @pytest.mark.parametrize(
