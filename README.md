@@ -22,6 +22,7 @@ A job manifest is a YAML file with these fields:
 - `environment` and `secret_environment`: optional environment variables and names of secrets.
 - `disk_gb`, `ttl_seconds_after_finished` and `placement`: the disk size, the time that the instance stays after the command ends, and the GPU request or the offer.
 - `artifacts_directory`: optional directory on the instance that `llm-lab jobs destroy` downloads.
+- `max_lifetime_seconds`: optional time limit for the command. When the limit ends, the instance stops the command, and the job reports the exit code 124.
 
 Without `project`, the command runs as written and the image must hold all code.
 
@@ -67,6 +68,18 @@ Each job gets a throwaway SSH key pair and a throwaway host key when you submit 
 
 - `llm-lab jobs ssh <name>` opens a shell on the instance of a running job.
 - `llm-lab jobs destroy <name>` first downloads the artifacts directory of the job with rsync to `.llm-lab/downloads/<name>`, then destroys the instance. If the download fails, the instance keeps running. Add `--no-download` to destroy the instance at once.
+
+## Remote vLLM server
+
+A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only on the loopback interface of the instance, so the instance opens no public port for it. Your machine reaches it through an SSH port forward that uses the throwaway key and the pinned host key of the job.
+
+1. Write a manifest with a command such as `[vllm, serve, <model>, --host, 127.0.0.1, --port, "8000"]`, and set `max_lifetime_seconds`. The server does not end by itself, so the limit is the control that stops the cost when your machine is off.
+2. Run `llm-lab jobs submit <manifest>`.
+3. Run `llm-lab jobs forward <name>`. The command forwards `127.0.0.1:8000` on your machine to port 8000 on the instance until you press Ctrl+C. Use `--remote-port` and `--local-port` for other ports, or set `LLM_LAB_JOB_FORWARD_REMOTE_PORT` and `LLM_LAB_JOB_FORWARD_LOCAL_PORT` to change the defaults.
+4. Send requests to `http://127.0.0.1:8000/v1`. The requests fail until vLLM has loaded the model.
+5. Run `llm-lab jobs destroy <name> --no-download` when you do not need the server.
+
+When `max_lifetime_seconds` ends, the instance stops vLLM, the job reports the exit code 124, and the instance destroys itself after `ttl_seconds_after_finished`. The limit starts when the command starts, so it does not include the time that Vast.ai needs to pull the image.
 
 ## Setup
 

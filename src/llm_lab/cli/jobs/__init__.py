@@ -15,6 +15,7 @@ from llm_lab.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep
 from llm_lab.cli.yaml_files import reading_yaml_file
 from llm_lab.jobs.protocol import Aborted, Failed, JobRecord, JobSpec, Pending, Running, Succeeded
 from llm_lab.jobs.tables import JobTransitionRow, select_latest_transitions
+from llm_lab.settings import get_settings
 
 app = DependentTyper(name="jobs", no_args_is_help=True, help="Run jobs on Vast.ai.")
 
@@ -131,4 +132,54 @@ def destroy_job(name: JobNameArgument, orchestrator: JobOrchestratorDep, *, down
 @app.command("ssh", help="Open a shell on the instance of a running job.")
 def open_job_shell(name: JobNameArgument, orchestrator: JobOrchestratorDep, access: JobAccessStoreDep) -> None:
     command = access.build_ssh_command(name, orchestrator.find_ssh_endpoint(name))
+    os.execvp(command[0], command)
+
+
+type RemotePortOption = Annotated[
+    int,
+    typer.Option(
+        "--remote-port",
+        min=1,
+        max=65535,
+        help="Port on the loopback interface of the instance. The default is the setting job_forward_remote_port.",
+        default_factory=lambda: get_settings().job_forward_remote_port,
+    ),
+]
+type LocalPortOption = Annotated[
+    int,
+    typer.Option(
+        "--local-port",
+        min=1,
+        max=65535,
+        help="Port on the loopback interface of this machine. The default is the setting job_forward_local_port.",
+        default_factory=lambda: get_settings().job_forward_local_port,
+    ),
+]
+
+
+@app.command("forward", help="Forward a local port through SSH to a port on the instance of a running job.")
+def forward_job_port(
+    name: JobNameArgument,
+    orchestrator: JobOrchestratorDep,
+    access: JobAccessStoreDep,
+    *,
+    remote_port: RemotePortOption,
+    local_port: LocalPortOption,
+) -> None:
+    *ssh, host = access.build_ssh_command(name, orchestrator.find_ssh_endpoint(name))
+    command = [
+        *ssh,
+        "-N",
+        "-L",
+        f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        host,
+    ]
+    typer.echo(
+        f"Forwarding http://127.0.0.1:{local_port} to port {remote_port} of job {name}. Press Ctrl+C to stop.",
+        err=True,
+    )
     os.execvp(command[0], command)

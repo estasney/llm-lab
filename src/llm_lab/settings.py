@@ -103,6 +103,23 @@ class Settings(BaseSettings):
         "submit` destroys the instance, and an instance that still waits reports the exit code 124.",
         examples=[900],
     )
+    job_stop_timeout_seconds: PositiveInt = Field(
+        default=60,
+        description="Time in seconds that the command of a job gets to stop after its max_lifetime_seconds ends, "
+        "before the instance kills it.",
+        examples=[60],
+    )
+    job_forward_remote_port: Annotated[int, Field(ge=1, le=65535)] = Field(
+        default=8000,
+        description="Port on the instance that `llm-lab jobs forward` connects to when the command has no "
+        "--remote-port.",
+        examples=[8000],
+    )
+    job_forward_local_port: Annotated[int, Field(ge=1, le=65535)] = Field(
+        default=8000,
+        description="Port on this machine that `llm-lab jobs forward` listens on when the command has no --local-port.",
+        examples=[8000],
+    )
     job_code_poll_seconds: PositiveFloat = Field(
         default=10,
         description="Delay in seconds between two attempts to upload the wheel of a job to its instance.",

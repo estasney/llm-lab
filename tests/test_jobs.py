@@ -778,6 +778,7 @@ def test_unknown_job_name_is_rejected(workbench: Workbench) -> None:
         {"command": []},
         {"retries": 2},
         {"ttl_seconds_after_finished": 0},
+        {"max_lifetime_seconds": 0},
         {"environment": {"HF_TOKEN": "plain"}},
         {"secret_environment": ["WANDB_API_KEY"]},
         {"placement": {"kind": "resources", "gpu_name": "RTX 4090"}},
@@ -1130,6 +1131,66 @@ def test_cli_opens_a_shell_with_the_throwaway_key_and_destroy_reports_the_downlo
     assert destroy.exit_code == 1, "Expected the exit code of an aborted job."
     assert f"Downloaded the artifacts of job train to {workbench.downloader.directory / 'train'}." in destroy.output
     assert workbench.vast.live_instances == {}
+
+
+def test_cli_forwards_a_local_port_to_a_port_of_the_instance_through_the_job_ssh_command(
+    workbench: Workbench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Arrange: a submitted job, a replacement for os.execvp that records its arguments, and a CLI that uses the fake
+        Vast.ai.
+    Act: run the forward command of the CLI with a local port and without a remote port.
+    Assert: the command exits with code 0, prints the local address, and runs the ssh command of the job without a
+        remote command, with a forward from the local port to the remote port of the settings that must succeed, and
+        with keepalive messages.
+    """
+    workbench.orchestrator.submit(build_spec())
+    executed: list[list[str]] = []
+
+    def record_execution(file: str, arguments: list[str]) -> None:
+        executed.append([file, *arguments])
+
+    monkeypatch.setattr(os, "execvp", record_execution)
+    overridden = app.with_dependency_overrides(
+        {get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(workbench.vast.handle))}
+    )
+
+    forward = CliRunner().invoke(
+        overridden,
+        ["jobs", "forward", "train", "--local-port", "8123"],
+        catch_exceptions=False,
+    )
+
+    *ssh, host = workbench.access.build_ssh_command("train", SshEndpoint(host="203.0.113.5", port=41022))
+    assert forward.exit_code == 0
+    assert "http://127.0.0.1:8123" in forward.output
+    assert executed == [
+        [
+            "ssh",
+            *ssh,
+            "-N",
+            "-L",
+            "127.0.0.1:8123:127.0.0.1:8000",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            host,
+        ]
+    ]
+
+
+def test_instance_stops_the_command_when_the_maximum_lifetime_of_the_job_ends(workbench: Workbench) -> None:
+    """
+    Arrange: a fake Vast.ai with offers, and a job spec with a maximum lifetime.
+    Act: submit the job.
+    Assert: the script of the rent request runs the quoted command under a timeout of the maximum lifetime that
+        kills the command after the stop time.
+    """
+    workbench.orchestrator.submit(build_spec().model_copy(update={"max_lifetime_seconds": 7200}))
+
+    script = json.loads(workbench.vast.requests[-1].content)["args"][2]
+    assert "\ntimeout -k 60 7200 sh -c 'python train.py --note '\"'\"'two words'\"'\"''\nexit_code=$?\n" in script
 
 
 @pytest.mark.parametrize(("status", "expected_error"), [(0, None), (12, "rsync exited with status 12")])

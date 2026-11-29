@@ -139,6 +139,10 @@ class JobSpec(BaseModel):
     secret_environment: tuple[SecretName, ...] = ()
     disk_gb: PositiveFloat
     ttl_seconds_after_finished: PositiveInt
+    max_lifetime_seconds: PositiveInt | None = Field(
+        default=None,
+        description="Time limit in seconds for the command. Without it, the command has no time limit.",
+    )
     placement: Annotated[ResourceRequest | ExplicitOffer, Field(discriminator="kind")]
     artifacts_directory: Annotated[str, Field(pattern=r"^/")] | None = None
 

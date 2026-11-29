@@ -661,6 +661,20 @@
       "title": "Ttl Seconds After Finished",
       "type": "integer"
     },
+    "max_lifetime_seconds": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Time limit in seconds for the command. Without it, the command has no time limit.",
+      "title": "Max Lifetime Seconds"
+    },
     "placement": {
       "discriminator": {
         "mapping": {
