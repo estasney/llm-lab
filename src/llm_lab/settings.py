@@ -7,23 +7,16 @@ from pydantic import Field, PositiveFloat, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from llm_lab.dependencies import Depends
-from llm_lab.keyring_settings import KeyringEntry, SecretName, SecretSettingsSource, read_keyring_password
+from llm_lab.keyring_settings import KeyringEntry, SecretSettingsSource, read_keyring_password
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LLM_LAB_")
 
-    hf_token: Annotated[SecretStr | None, KeyringEntry(service="llm-lab", username=SecretName.hf_token)] = Field(
+    vast_api_key: Annotated[SecretStr | None, KeyringEntry(service="llm-lab", username="VAST_API_KEY")] = Field(
         default=None,
-        description="Hugging Face access token that a job receives as HF_TOKEN when its manifest lists HF_TOKEN in "
-        "secret_environment. Set it with `llm-lab secrets set HF_TOKEN`.",
-    )
-    vast_api_key: Annotated[SecretStr | None, KeyringEntry(service="llm-lab", username=SecretName.vast_api_key)] = (
-        Field(
-            default=None,
-            description="Vast.ai account API key that each request to the Vast.ai API sends. "
-            "Set it with `llm-lab secrets set VAST_API_KEY`.",
-        )
+        description="Vast.ai account API key that each request to the Vast.ai API sends. "
+        "Set it with `llm-lab secrets set VAST_API_KEY`.",
     )
     vast_api_url: str = Field(
         default="https://console.vast.ai/api",
@@ -75,7 +68,7 @@ class Settings(BaseSettings):
             init_settings,
             env_settings,
             SecretSettingsSource(settings_cls, lambda entry: os.environ.get(entry.username)),
-            SecretSettingsSource(settings_cls, read_keyring_password),
+            SecretSettingsSource(settings_cls, lambda entry: read_keyring_password(entry.service, entry.username)),
         )
 
 

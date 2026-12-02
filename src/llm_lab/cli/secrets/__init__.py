@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal, assert_never
 
 import keyring
 import typer
@@ -6,21 +6,17 @@ from keyring.errors import NoKeyringError
 
 from llm_lab.cli.dependent_typer import DependentTyper
 from llm_lab.errors import CommandError
-from llm_lab.keyring_settings import SecretName
-from llm_lab.secrets import find_secret_entry
+from llm_lab.keyring_settings import KeyringEntry, read_keyring_entry
+from llm_lab.settings import Settings
 
-app = DependentTyper(name="secrets", no_args_is_help=True, help="Manage keyring secrets.")
-
-
-def prompt_for_secret_name() -> SecretName:
-    return typer.prompt("Secret name", type=SecretName, err=True)
+app = DependentTyper(name="secrets", no_args_is_help=True, help="Manage the keyring secret of llm-lab.")
 
 
-@app.command("set", help="Save a secret.")
+@app.command("set", help="Save the Vast.ai API key in the keyring.")
 def set_secret(
     name: Annotated[
-        SecretName,
-        typer.Argument(help="Secret name.", default_factory=prompt_for_secret_name),
+        Literal["VAST_API_KEY"],
+        typer.Argument(help="Secret name. VAST_API_KEY is the only secret that llm-lab keeps in the keyring."),
     ],
     value: Annotated[
         str,
@@ -32,7 +28,13 @@ def set_secret(
         ),
     ],
 ) -> None:
-    entry = find_secret_entry(name)
+    match read_keyring_entry(Settings.model_fields["vast_api_key"], "vast_api_key"):
+        case KeyringEntry() as entry:
+            pass
+        case None:
+            raise TypeError("the Settings field 'vast_api_key' has no KeyringEntry annotation")
+        case _ as entry:
+            assert_never(entry)
     try:
         keyring.set_password(entry.service, entry.username, value)
     except NoKeyringError as error:

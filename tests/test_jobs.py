@@ -8,8 +8,10 @@ import httpx
 import keyring
 import pytest
 import typer
+import yaml
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_private_key
 from keyring.backend import KeyringBackend
+from keyring.backends.fail import Keyring as FailKeyring
 from pydantic import SecretStr, ValidationError
 from typer.testing import CliRunner
 
@@ -18,10 +20,19 @@ from llm_lab.cli.jobs.deps import get_http_client
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import JobAccessStore, SshEndpoint, build_ssh_config
 from llm_lab.jobs.orchestrator import JobOrchestrator
-from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec
+from llm_lab.jobs.protocol import (
+    Absent,
+    Active,
+    Completed,
+    EnvironmentSecretSource,
+    Halted,
+    JobSpec,
+    KeyringItem,
+    KeyringSecretSource,
+    SecretSource,
+)
 from llm_lab.jobs.vast import VastInstanceProvider
-from llm_lab.keyring_settings import SecretName
-from llm_lab.secrets import SettingsSecretSource
+from llm_lab.secrets import LocalSecretReader
 from llm_lab.settings import Settings, get_settings
 from tests.conftest import run_cli
 
@@ -109,6 +120,14 @@ class MemoryKeyring(KeyringBackend):
 
 
 @dataclass
+class FakeSecretReader:
+    values: list[tuple[SecretSource, SecretStr]]
+
+    def read(self, source: SecretSource) -> SecretStr | None:
+        return next((value for known, value in self.values if known == source), None)
+
+
+@dataclass
 class Workbench:
     vast: FakeVast
     orchestrator: JobOrchestrator
@@ -123,7 +142,6 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
     previous_keyring = keyring.get_keyring()
     keyring.set_keyring(MemoryKeyring())
     keyring.set_password("llm-lab", "VAST_API_KEY", "secret-key")
-    keyring.set_password("llm-lab", "HF_TOKEN", "hf-secret-value")
     monkeypatch.setenv("LLM_LAB_JOB_ACCESS_DIR", str(tmp_path / "access"))
     settings = Settings()
     access = JobAccessStore(settings)
@@ -132,7 +150,8 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
         httpx.Client(transport=httpx.MockTransport(vast.handle)),
         sleeps.append,
     )
-    yield Workbench(vast, JobOrchestrator(settings, provider, SettingsSecretSource(settings), access), sleeps, access)
+    secrets = FakeSecretReader([(build_spec().secret_environment["HF_TOKEN"], SecretStr("hf-secret-value"))])
+    yield Workbench(vast, JobOrchestrator(settings, provider, secrets, access), sleeps, access)
     get_settings.cache_clear()
     keyring.set_keyring(previous_keyring)
 
@@ -149,7 +168,9 @@ def build_spec() -> JobSpec:
         image="ghcr.io/example/train:1",
         command=("python", "train.py", "--note", "two words"),
         environment={"SEED": "1"},
-        secret_environment=(SecretName.hf_token,),
+        secret_environment={
+            "HF_TOKEN": KeyringSecretSource(keyring=KeyringItem(service="huggingface", username="token"))
+        },
         disk_gb=40,
     )
 
@@ -493,6 +514,11 @@ def test_cli_prompts_for_the_job_name_and_the_manifest_when_they_are_omitted(
         {"max_lifetime_seconds": 7200},
         {"environment": {"HF_TOKEN": "plain"}},
         {"secret_environment": ["WANDB_API_KEY"]},
+        {"secret_environment": {"WANDB_API_KEY": "WANDB_API_KEY"}},
+        {"secret_environment": {"WANDB_API_KEY": {"env": ""}}},
+        {"secret_environment": {"WANDB_API_KEY": {"env": "WANDB_API_KEY", "default": "x"}}},
+        {"secret_environment": {"HF_TOKEN": {"keyring": {"service": "huggingface"}}}},
+        {"secret_environment": {"HF_TOKEN": {"keyring": {"service": "", "username": "token"}}}},
         {"placement": {"kind": "offer", "offer_id": 11}},
         {"project": "/work/train-job"},
         {"artifacts_directory": "/workspace/artifacts"},
@@ -510,53 +536,134 @@ def test_invalid_manifest_is_rejected(change: dict[str, object]) -> None:
         JobSpec.model_validate(build_spec().model_dump() | change)
 
 
+def test_manifest_reads_a_keyring_source_and_an_environment_source() -> None:
+    """
+    Arrange: the YAML text of a secret_environment with a keyring source and an environment source.
+    Act: validate it as part of a job spec.
+    Assert: each name maps to the source of its kind with the given service, username or variable.
+    """
+    text = (
+        "secret_environment:\n"
+        "  HF_TOKEN:\n"
+        "    keyring: {service: huggingface, username: token}\n"
+        "  WANDB_API_KEY:\n"
+        "    env: WANDB_API_KEY\n"
+    )
+
+    spec = JobSpec.model_validate(build_spec().model_dump() | yaml.safe_load(text))
+
+    assert spec.secret_environment == {
+        "HF_TOKEN": KeyringSecretSource(keyring=KeyringItem(service="huggingface", username="token")),
+        "WANDB_API_KEY": EnvironmentSecretSource(env="WANDB_API_KEY"),
+    }
+
+
+@pytest.mark.parametrize("source", ["{}", "{keyring: {service: huggingface, username: token}, env: HF_TOKEN}"])
+def test_cli_rejects_a_secret_source_without_exactly_one_kind(
+    tmp_path: Path, workbench: Workbench, source: str
+) -> None:
+    """
+    Arrange: a manifest file whose secret source has neither of the keys keyring and env, or has both.
+    Act: submit the manifest with the CLI.
+    Assert: the command exits with code 1, prints one error that names the secret and says that the source needs
+        exactly one of the two keys, and sends no request.
+    """
+    manifest = tmp_path / "job.yaml"
+    manifest.write_text(
+        f"name: train\nimage: busybox\ncommand: [python, train.py]\ndisk_gb: 40\nsecret_environment:\n  HF_TOKEN: {source}\n"
+    )
+
+    result = CliRunner().invoke(
+        build_cli(workbench.vast), ["jobs", "submit", str(manifest), "--offer", "11"], catch_exceptions=False
+    )
+
+    assert (result.exit_code, result.stderr) == (
+        1,
+        f"Error: {manifest} is not a valid job manifest:\n"
+        "  secret_environment.HF_TOKEN: Expected an object with exactly one of the keys keyring or env\n",
+    )
+    assert workbench.vast.requests == []
+
+
+def test_local_secret_reader_finds_no_value_without_a_keyring_backend(workbench: Workbench) -> None:
+    """
+    Arrange: a keyring module without a backend.
+    Act: read a keyring source with the local secret reader.
+    Assert: the reader returns no value.
+    """
+    keyring.set_keyring(FailKeyring())
+
+    assert LocalSecretReader().read(build_spec().secret_environment["HF_TOKEN"]) is None
+
+
+def test_cli_secrets_set_saves_only_the_vast_api_key(workbench: Workbench) -> None:
+    """
+    Arrange: a keyring without the entry for the API key.
+    Act: run the secrets set command with the name HF_TOKEN, then with the name VAST_API_KEY and a value at the prompt.
+    Assert: the command rejects HF_TOKEN with exit code 2, saves the value as the llm-lab keyring entry of the API key,
+        and does not print the value.
+    """
+    keyring.delete_password("llm-lab", "VAST_API_KEY")
+
+    rejected = CliRunner().invoke(app, ["secrets", "set", "HF_TOKEN"], input="value\nvalue\n")
+    saved = CliRunner().invoke(app, ["secrets", "set", "VAST_API_KEY"], input="new-key\nnew-key\n")
+
+    assert rejected.exit_code == 2
+    assert (saved.exit_code, keyring.get_password("llm-lab", "VAST_API_KEY")) == (0, "new-key")
+    assert "new-key" not in saved.output
+
+
 @pytest.mark.parametrize(
     ("log_text", "exit_code"), [("llm-lab-job-exit-code=0\n", 0), ("llm-lab-job-exit-code=7\n", 7)]
 )
 def test_cli_submits_a_manifest_file_and_reports_what_vast_shows(
-    tmp_path: Path, workbench: Workbench, log_text: str, exit_code: int
+    tmp_path: Path, workbench: Workbench, monkeypatch: pytest.MonkeyPatch, log_text: str, exit_code: int
 ) -> None:
     """
-    Arrange: a manifest file of a job that uses the secret HF_TOKEN, a keyring without that secret, and a fake Vast.ai
+    Arrange: a manifest file of a job that reads HF_TOKEN from a keyring entry of another service and WANDB_API_KEY
+        from a local environment variable, a keyring without that entry, an empty local variable, and a fake Vast.ai
         whose instance is running and whose log has an exit code.
-    Act: submit the manifest with the CLI, set the secret with the CLI, submit the manifest two times, and then run
-        the status, destroy and status commands of the CLI.
-    Assert: the first submission fails with an error that tells the user to set the secret and sends no request, the
-        secrets command rejects a secret name that is not known, the secret value is not in the output and goes to
-        the rent request, the second submission prints only the instance ID to stdout, the third submission exits
-        with code 1, prints nothing to stdout and names the destroy command on stderr, the status command exits with
-        code 0 and prints the exit code of the command, the destroy command exits with code 0 and destroys the
-        instance, and the last status command exits with code 0 and prints that the job has no instance.
+    Act: submit the manifest with the CLI, set the keyring entry and the local variable, submit the manifest two
+        times, and then run the status, destroy and status commands of the CLI.
+    Assert: the first submission fails with one error that names each secret and its source and sends no request, the
+        secret values go to the rent request and are not in the output, the second submission prints only the
+        instance ID to stdout, the third submission exits with code 1, prints nothing to stdout and names the destroy
+        command on stderr, the status command exits with code 0 and prints the exit code of the command, the destroy
+        command exits with code 0 and destroys the instance, and the last status command exits with code 0 and
+        prints that the job has no instance.
     """
     workbench.vast.log_text = log_text
     workbench.vast.actual_statuses = iter(["running"])
     manifest = tmp_path / "job.yaml"
     manifest.write_text(
         "name: train\nimage: ghcr.io/example/train:1\ncommand: [python, train.py]\ndisk_gb: 40\n"
-        "secret_environment: [HF_TOKEN]\n"
+        "secret_environment:\n"
+        "  HF_TOKEN:\n"
+        "    keyring: {service: huggingface, username: token}\n"
+        "  WANDB_API_KEY:\n"
+        "    env: LOCAL_WANDB_KEY\n"
     )
+    monkeypatch.setenv("LOCAL_WANDB_KEY", "")
     cli = build_cli(workbench.vast)
 
     def invoke(*arguments: str) -> tuple[int, str, str]:
         result = CliRunner().invoke(cli, ["jobs", *arguments], catch_exceptions=False)
         return result.exit_code, result.stdout, result.stderr
 
-    keyring.delete_password("llm-lab", "HF_TOKEN")
     assert invoke("submit", str(manifest), "--offer", "11") == (
         1,
         "",
-        "Error: The secret HF_TOKEN is not set. Run `llm-lab secrets set HF_TOKEN`.\n",
+        "Error: The secret HF_TOKEN has no value. llm-lab found no keyring entry with the service 'huggingface' and "
+        "the username 'token'. Run `keyring set huggingface token`.\n"
+        "The secret WANDB_API_KEY has no value. The local environment variable LOCAL_WANDB_KEY is not set or is "
+        "empty.\n",
     )
     assert workbench.vast.requests == []
-    assert CliRunner().invoke(cli, ["secrets", "set", "WANDB_API_KEY"]).exit_code == 2
-    get_settings.cache_clear()
-    result = CliRunner().invoke(
-        cli, ["secrets", "set"], input="NOT_A_SECRET\nHF_TOKEN\nwandb-secret-value\nwandb-secret-value\n"
-    )
-    assert result.exit_code == 0
-    assert "wandb-secret-value" not in result.output
+    keyring.set_password("huggingface", "token", "hf-secret-value")
+    monkeypatch.setenv("LOCAL_WANDB_KEY", "wandb-secret-value")
     assert invoke("submit", str(manifest), "--offer", "11") == (0, "9000\n", "")
-    assert json.loads(workbench.vast.requests[-1].content)["env"]["HF_TOKEN"] == "wandb-secret-value"
+    environment = json.loads(workbench.vast.requests[-1].content)["env"]
+    assert (environment["HF_TOKEN"], environment["WANDB_API_KEY"]) == ("hf-secret-value", "wandb-secret-value")
     assert invoke("submit", str(manifest), "--offer", "11") == (
         1,
         "",

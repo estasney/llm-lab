@@ -8,7 +8,7 @@ from llm_lab.dependencies import Depends
 from llm_lab.jobs.access import JobAccessStore
 from llm_lab.jobs.orchestrator import InstanceProvider, JobOrchestrator
 from llm_lab.jobs.vast import VastInstanceProvider
-from llm_lab.secrets import SettingsSecretSource
+from llm_lab.secrets import LocalSecretReader
 from llm_lab.settings import SettingsDep
 
 
@@ -37,7 +37,7 @@ type JobAccessStoreDep = Annotated[JobAccessStore, Depends(get_job_access_store)
 def get_job_orchestrator(
     settings: SettingsDep, provider: InstanceProviderDep, access: JobAccessStoreDep
 ) -> JobOrchestrator:
-    return JobOrchestrator(settings, provider, SettingsSecretSource(settings), access)
+    return JobOrchestrator(settings, provider, LocalSecretReader(), access)
 
 
 type JobOrchestratorDep = Annotated[JobOrchestrator, Depends(get_job_orchestrator)]

@@ -1,29 +1,27 @@
+import os
+from typing import assert_never
+
 from pydantic import SecretStr
 
-from llm_lab.errors import CommandError
-from llm_lab.keyring_settings import KeyringEntry, SecretName, read_keyring_entry
-from llm_lab.settings import Settings
+from llm_lab.jobs.protocol import EnvironmentSecretSource, KeyringSecretSource, SecretSource
+from llm_lab.keyring_settings import read_keyring_password
 
 
-def find_secret_entry(name: SecretName) -> KeyringEntry:
-    entry = read_keyring_entry(Settings.model_fields[name.name], name.name)
-    if entry is None:
-        raise TypeError(f"the Settings field {name.name!r} has no KeyringEntry annotation")
-    return entry
+class LocalSecretReader:
+    """Reads the value of a job secret from the keyring or the environment of this process."""
 
-
-class SettingsSecretSource:
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-
-    def read(self, name: SecretName) -> SecretStr:
-        match getattr(self.settings, name.name):
-            case SecretStr() as secret:
-                return secret
-            case None:
-                raise CommandError(f"The secret {name} is not set. Run `llm-lab secrets set {name}`.")
-            case value:
-                raise TypeError(f"the Settings field {name.name!r} has the type {type(value).__name__}")
-
-    def resolve(self, secret: str) -> str:
-        return self.read(SecretName(secret)).get_secret_value()
+    def read(self, source: SecretSource) -> SecretStr | None:
+        match source:
+            case KeyringSecretSource(keyring=item):
+                value = read_keyring_password(item.service, item.username)
+            case EnvironmentSecretSource(env=variable):
+                value = os.environ.get(variable)
+            case _:
+                assert_never(source)
+        match value:
+            case None | "":
+                return None
+            case str():
+                return SecretStr(value)
+            case _:
+                assert_never(value)

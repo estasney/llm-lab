@@ -5,17 +5,68 @@
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
       "type": "string"
     },
+    "EnvironmentSecretSource": {
+      "additionalProperties": false,
+      "properties": {
+        "env": {
+          "$ref": "#/$defs/EnvironmentName",
+          "description": "Environment variable that holds the value in the shell that runs `llm-lab jobs submit`."
+        }
+      },
+      "required": [
+        "env"
+      ],
+      "title": "EnvironmentSecretSource",
+      "type": "object"
+    },
     "JobName": {
       "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
       "type": "string"
     },
-    "SecretName": {
-      "enum": [
-        "HF_TOKEN",
-        "VAST_API_KEY"
+    "KeyringItem": {
+      "additionalProperties": false,
+      "properties": {
+        "service": {
+          "minLength": 1,
+          "title": "Service",
+          "type": "string"
+        },
+        "username": {
+          "minLength": 1,
+          "title": "Username",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "username"
       ],
-      "title": "SecretName",
-      "type": "string"
+      "title": "KeyringItem",
+      "type": "object"
+    },
+    "KeyringSecretSource": {
+      "additionalProperties": false,
+      "properties": {
+        "keyring": {
+          "$ref": "#/$defs/KeyringItem",
+          "description": "Keyring entry that holds the value."
+        }
+      },
+      "required": [
+        "keyring"
+      ],
+      "title": "KeyringSecretSource",
+      "type": "object"
+    },
+    "SecretSource": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/KeyringSecretSource"
+        },
+        {
+          "$ref": "#/$defs/EnvironmentSecretSource"
+        }
+      ]
     }
   },
   "additionalProperties": false,
@@ -47,12 +98,15 @@
       "type": "object"
     },
     "secret_environment": {
-      "default": [],
-      "items": {
-        "$ref": "#/$defs/SecretName"
+      "additionalProperties": {
+        "$ref": "#/$defs/SecretSource"
+      },
+      "description": "Environment variables of the instance whose values `llm-lab jobs submit` reads from a local keyring entry or a local environment variable.",
+      "propertyNames": {
+        "$ref": "#/$defs/EnvironmentName"
       },
       "title": "Secret Environment",
-      "type": "array"
+      "type": "object"
     },
     "disk_gb": {
       "exclusiveMinimum": 0,

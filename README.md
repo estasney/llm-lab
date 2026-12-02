@@ -18,13 +18,33 @@ A job manifest is a YAML file with these fields:
 - `name`: the job name.
 - `image`: the Docker image.
 - `command`: the command and its arguments.
-- `environment` and `secret_environment`: optional environment variables and names of secrets.
+- `environment`: optional environment variables.
+- `secret_environment`: optional environment variables whose values llm-lab reads on your machine. See [Job secrets](#job-secrets).
 - `disk_gb`: the disk size.
 - `after_command`: an optional command that runs on the instance after the command ends. See [Command after the job](#command-after-the-job).
 
 The manifest does not select the machine. You give a Vast.ai offer ID to `llm-lab jobs submit`. An offer ID is valid only for a short time, so it is not a field of the manifest.
 
 `schemas/job.schema.json` is the JSON schema of a manifest. To let your IDE validate a manifest, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/job.schema.json` on the first line of the manifest, or write the schema to a local file with `llm-lab jobs schema`. After you change the manifest model, run `llm-lab jobs schema > schemas/job.schema.json`. A test fails when the file is out of date.
+
+### Job secrets
+
+`secret_environment` maps each variable on the instance to a source on your machine:
+
+```yaml
+secret_environment:
+  HF_TOKEN:
+    keyring: {service: huggingface, username: token}
+  WANDB_API_KEY:
+    env: WANDB_API_KEY
+```
+
+- `keyring`: llm-lab reads the keyring entry with this service and username. The `keyring` program sets an entry: `keyring set <service> <username>`.
+- `env`: llm-lab reads this environment variable of the shell that runs `llm-lab jobs submit`.
+
+llm-lab stores no job secret. `llm-lab jobs submit` reads only the secrets that the manifest names. If a value is missing or empty, the command fails before it sends a request to Vast.ai.
+
+The values reach the instance as environment variables, and the instance runs on a machine that you do not control. Use tokens with a narrow scope and a short lifetime.
 
 ### Command after the job
 
@@ -126,7 +146,7 @@ PyCharm and VS Code can also connect to the URL from step 4 as a remote Jupyter 
 ## Setup
 
 1. Install the tool with `uv tool install llm-lab-runtime`, or run `uv sync` in a clone of this repository.
-2. Run `llm-lab secrets set VAST_API_KEY`. Run `llm-lab secrets set HF_TOKEN` if a job lists `HF_TOKEN` in `secret_environment`. Use a fine-grained token, because the instance runs on a machine that you do not control.
+2. Run `llm-lab secrets set VAST_API_KEY`. The Vast.ai API key is the only secret that llm-lab keeps in the keyring. A job reads its secrets from the sources that its manifest names. See [Job secrets](#job-secrets).
 
 The images use CUDA 13.0. Rent only offers whose driver supports CUDA 13.0 or newer, with `cuda_vers>=13` in the query. See [Finding an offer](#finding-an-offer).
 

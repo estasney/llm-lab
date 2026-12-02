@@ -11,7 +11,6 @@ from pydantic import BaseModel, Field, SecretStr
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import InstanceAccess, SshEndpoint
 from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec
-from llm_lab.keyring_settings import SecretName
 from llm_lab.settings import Settings
 
 
@@ -88,7 +87,7 @@ def build_job_script(spec: JobSpec) -> str:
 
 
 def build_instance_request(
-    spec: JobSpec, secrets: Mapping[SecretName, SecretStr], access: InstanceAccess, settings: Settings
+    spec: JobSpec, secrets: Mapping[str, SecretStr], access: InstanceAccess, settings: Settings
 ) -> dict[str, object]:
     # Vast.ai overwrites /root/.ssh/authorized_keys after the container starts.
     script = "\n".join(
@@ -149,9 +148,7 @@ class VastInstanceProvider:
         self.http = http
         self.sleep = sleep
 
-    def rent_offer(
-        self, offer_id: int, spec: JobSpec, secrets: Mapping[SecretName, SecretStr], access: InstanceAccess
-    ) -> int:
+    def rent_offer(self, offer_id: int, spec: JobSpec, secrets: Mapping[str, SecretStr], access: InstanceAccess) -> int:
         response = self.call_api(
             "PUT",
             f"/v0/asks/{offer_id}/",
