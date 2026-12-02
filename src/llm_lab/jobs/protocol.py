@@ -61,7 +61,10 @@ class JobSpec(BaseModel):
 
     name: JobName
     image: Annotated[str, Field(min_length=1)]
-    command: Annotated[tuple[str, ...], Field(min_length=1)]
+    command: Annotated[tuple[str, ...], Field(min_length=1)] | None = Field(
+        default=None,
+        description="Command that the instance runs one time. Without a command, the instance starts sshd and waits.",
+    )
     environment: Mapping[EnvironmentName, str] = Field(default_factory=dict)
     secret_environment: Mapping[EnvironmentName, SecretSource] = Field(
         default_factory=dict,
@@ -80,6 +83,12 @@ class JobSpec(BaseModel):
         repeated = sorted(set(self.environment) & set(self.secret_environment))
         if repeated:
             raise ValueError(f"names {repeated!r} are in environment and in secret_environment")
+        return self
+
+    @model_validator(mode="after")
+    def reject_after_command_without_command(self) -> Self:
+        if self.after_command is not None and self.command is None:
+            raise ValueError("after_command needs a command, because it runs after the command ends")
         return self
 
 

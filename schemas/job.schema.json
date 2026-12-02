@@ -80,12 +80,21 @@
       "type": "string"
     },
     "command": {
-      "items": {
-        "type": "string"
-      },
-      "minItems": 1,
-      "title": "Command",
-      "type": "array"
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Command that the instance runs one time. Without a command, the instance starts sshd and waits.",
+      "title": "Command"
     },
     "environment": {
       "additionalProperties": {
@@ -134,7 +143,6 @@
   "required": [
     "name",
     "image",
-    "command",
     "disk_gb"
   ],
   "title": "JobSpec",

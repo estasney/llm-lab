@@ -1,12 +1,12 @@
 # llm-lab
 
-llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A job needs only a Docker image and a command. All other steps, such as model serving, input download and output upload, are code of the job.
+llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A job needs only a Docker image. You copy your code to the instance over SSH and run it there, or the manifest gives a command that the instance runs. All other steps, such as model serving, input download and output upload, are code of the job.
 
 ## Package
 
 The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`. The package holds the command-line tool `llm-lab`, which runs on your machine.
 
-The code of a job is not part of this repository. A job gets its code by itself. See [Code of a job](#code-of-a-job).
+The code of a job is not part of this repository. See [Code of a job](#code-of-a-job).
 
 ## Job manifest
 
@@ -14,11 +14,11 @@ A job manifest is a YAML file with these fields:
 
 - `name`: the job name.
 - `image`: the Docker image.
-- `command`: the command and its arguments.
+- `command`: an optional command and its arguments. Without a command, the instance starts `sshd` and waits.
 - `environment`: optional environment variables.
 - `secret_environment`: optional environment variables whose values llm-lab reads on your machine. See [Job secrets](#job-secrets).
 - `disk_gb`: the disk size.
-- `after_command`: an optional command that runs on the instance after the command ends. See [Command after the job](#command-after-the-job).
+- `after_command`: an optional command that runs on the instance after the command ends. It needs a `command`. See [Command after the job](#command-after-the-job).
 
 The manifest does not select the machine. You give a Vast.ai offer ID to `llm-lab jobs submit`. An offer ID is valid only for a short time, so it is not a field of the manifest.
 
@@ -55,11 +55,13 @@ The values reach the instance as environment variables, and the instance runs on
 
 ## Code of a job
 
-llm-lab does not copy code to the instance. The instance runs the command of the manifest as written. The image must hold the code of the job, or the command must download it.
+llm-lab does not copy code to the instance. The job gets its code in one of these ways:
 
-The llm-lab images hold `uv`, so the command can download and run code with uv, for example `uv run --no-project --with <wheel or URL> -- <command>`. uv installs the package and its dependencies before the command starts.
+- You copy the code with your own `rsync` or `scp` and the SSH config block from `llm-lab jobs ssh-config`, and you run it in a shell from `ssh`. See [SSH access](#ssh-access). A manifest without a command fits this use.
+- The image holds the code.
+- The command downloads the code. The llm-lab images hold `uv`, so the command can be `uv run --no-project --with <wheel or URL> -- <command>`.
 
-A change to the code of a job then needs no new image.
+With the first and the last way, a change to the code needs no new image.
 
 ## Finding an offer
 
@@ -91,10 +93,10 @@ Other query fields:
 llm-lab keeps no record of jobs. The Vast.ai label of an instance is `llm-lab-job-<name>`, and each command finds the instance of a job by that label. `vastai show instances` lists all your instances.
 
 - `llm-lab jobs submit <manifest> --offer <offer ID>` rents the offer and prints the instance ID. It refuses a job name that has an instance. If Vast.ai does not rent the offer, the command fails and leaves no instance. Find a new offer and submit again.
-- `llm-lab jobs status <name>` prints one line about what Vast.ai shows: `absent`, `running instance=<ID>`, `finished instance=<ID> exit_code=<code>`, or `halted instance=<ID> state=<Vast.ai state>` when the instance stopped before its log had an exit code. The instance writes the exit code to its log when the command ends, before the after_command starts. The command changes nothing.
+- `llm-lab jobs status <name>` prints one line about what Vast.ai shows: `absent`, `running instance=<ID>`, `finished instance=<ID> exit_code=<code>`, or `halted instance=<ID> state=<Vast.ai state>` when the instance stopped before its log had an exit code. The instance writes the exit code to its log when the command ends, before the after_command starts. A job without a command has no exit code, so the line is `running instance=<ID>` while the instance runs. The command changes nothing.
 - `llm-lab jobs destroy <name>` destroys each instance of the job and deletes its SSH keys. The after_command does not run if it has not started.
 
-The instance costs money until you run `llm-lab jobs destroy <name>`. It stays up after the command and the after_command end.
+The instance costs money until you run `llm-lab jobs destroy <name>`. It stays up after the command and the after_command end, and a job without a command never ends by itself.
 
 `llm-lab jobs status` exits with code 0 when it can report, also when the command of the job failed. It exits with code 1 when it cannot report, for example when Vast.ai returns an error or when the job has more than one instance.
 

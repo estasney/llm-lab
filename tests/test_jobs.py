@@ -238,7 +238,7 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
 
 def test_cli_reports_an_invalid_manifest_as_one_message(tmp_path: Path, workbench: Workbench) -> None:
     """
-    Arrange: a manifest file with a job name that is not valid and no command.
+    Arrange: a manifest file with a job name that is not valid and no disk size.
     Act: submit the manifest with the CLI.
     Assert: the command exits with code 1 and prints one error that names the manifest file and each field that is not
         valid.
@@ -252,7 +252,7 @@ def test_cli_reports_an_invalid_manifest_as_one_message(tmp_path: Path, workbenc
 
     assert invalid_manifest.exit_code == 1
     assert invalid_manifest.output.startswith(f"Error: {manifest} is not a valid job manifest:\n  name: ")
-    assert "  command: Field required\n" in invalid_manifest.output
+    assert "  disk_gb: Field required\n" in invalid_manifest.output
 
 
 def test_observe_reports_a_running_job_while_its_command_has_not_reported_an_exit_code(workbench: Workbench) -> None:
@@ -534,6 +534,18 @@ def test_invalid_manifest_is_rejected(change: dict[str, object]) -> None:
     """
     with pytest.raises(ValidationError):
         JobSpec.model_validate(build_spec().model_dump() | change)
+
+
+def test_manifest_with_an_after_command_and_no_command_is_rejected() -> None:
+    """
+    Arrange: the fields of a valid job spec without a command and with an after_command.
+    Act: validate the fields as a job spec.
+    Assert: the validation raises a validation error that says the after_command needs a command.
+    """
+    fields = build_spec().model_dump() | {"command": None, "after_command": ["upload"]}
+
+    with pytest.raises(ValidationError, match="after_command needs a command"):
+        JobSpec.model_validate(fields)
 
 
 def test_manifest_reads_a_keyring_source_and_an_environment_source() -> None:
@@ -855,6 +867,43 @@ def test_instance_reports_the_exit_code_before_it_runs_the_after_command_one_tim
         "sleep infinity"
     )
     assert script.endswith(expected)
+
+
+def test_instance_of_a_job_without_a_command_only_starts_sshd_and_waits(workbench: Workbench) -> None:
+    """
+    Arrange: a job spec without a command.
+    Act: submit the job.
+    Assert: the script ends with the sshd block and then keeps the container up, and it has no exit code file and no
+        exit code line.
+    """
+    spec = build_spec().model_copy(update={"command": None})
+
+    workbench.orchestrator.submit(spec, 11)
+
+    script = json.loads(workbench.vast.requests[-1].content)["args"][2]
+    assert script.endswith("-o PermitRootLogin=prohibit-password\nfi\nsleep infinity")
+    assert "llm-lab-job-exit-code" not in script
+
+
+def test_cli_reports_a_running_instance_for_a_manifest_without_a_command(tmp_path: Path, workbench: Workbench) -> None:
+    """
+    Arrange: a manifest file without a command, and a fake Vast.ai whose instance is running and whose log has no
+        exit code.
+    Act: submit the manifest with the CLI, then run the status command of the CLI.
+    Assert: the submission prints the instance ID, and the status command exits with code 0 and reports the instance
+        as running.
+    """
+    workbench.vast.log_text = "sshd started\n"
+    workbench.vast.actual_statuses = iter(["running"])
+    manifest = tmp_path / "job.yaml"
+    manifest.write_text("name: train\nimage: ghcr.io/example/train:1\ndisk_gb: 40\n")
+    cli = build_cli(workbench.vast)
+
+    submit = CliRunner().invoke(cli, ["jobs", "submit", str(manifest), "--offer", "11"], catch_exceptions=False)
+    status = CliRunner().invoke(cli, ["jobs", "status", "train"], catch_exceptions=False)
+
+    assert (submit.exit_code, submit.stdout) == (0, "9000\n")
+    assert (status.exit_code, status.stdout) == (0, "running instance=9000\n")
 
 
 def test_committed_manifest_schema_matches_the_schema_command() -> None:
