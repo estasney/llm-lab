@@ -1,7 +1,5 @@
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Protocol, assert_never
 
 from pydantic import SecretStr
@@ -52,16 +50,6 @@ class AccessKeyStore(Protocol):
     def remove(self, job_name: str) -> None: ...
 
 
-class ArtifactDownloader(Protocol):
-    def download(self, job_name: str, endpoint: SshEndpoint, remote_directory: str) -> Path: ...
-
-
-@dataclass(frozen=True)
-class Abandonment:
-    record: JobRecord
-    downloaded_to: Path | None
-
-
 class JobOrchestrator:
     def __init__(
         self,
@@ -70,13 +58,11 @@ class JobOrchestrator:
         session: Session,
         secret_source: SecretSource,
         access_keys: AccessKeyStore,
-        downloader: ArtifactDownloader,
         read_clock: Callable[[], datetime],
     ) -> None:
         self.settings = settings
         self.provider = provider
         self.access_keys = access_keys
-        self.downloader = downloader
         self.secret_source = secret_source
         self.session = session
         self.read_clock = read_clock
@@ -134,10 +120,7 @@ class JobOrchestrator:
                 match observation:
                     case Active():
                         return record
-                    case Completed():
-                        self.download_artifacts(record.spec, instance_id)
-                        return self.finish(record, [instance_id], conclude(running, self.read_clock(), observation))
-                    case Halted():
+                    case Completed() | Halted():
                         return self.finish(record, [instance_id], conclude(running, self.read_clock(), observation))
                     case _:
                         assert_never(observation)
@@ -150,36 +133,23 @@ class JobOrchestrator:
         names = [row.name for row in self.session.scalars(select_latest_transitions())]
         return [self.sync(name) for name in names]
 
-    def abandon(self, name: str, *, download: bool) -> Abandonment:
+    def abandon(self, name: str) -> JobRecord:
         record = self.read(name)
         match record.status:
             case Pending(submitted_at=submitted_at):
                 known_instances: list[int] = []
-                downloaded_to = None
             case Running(submitted_at=submitted_at, instance_id=instance_id):
                 known_instances = [instance_id]
-                downloaded_to = self.download_artifacts(record.spec, instance_id) if download else None
             case Succeeded() | Failed() | Aborted():
                 self.destroy_instances(name, [])
-                return Abandonment(record, None)
+                return record
             case _:
                 assert_never(record.status)
-        finished = self.finish(
+        return self.finish(
             record,
             known_instances,
             Aborted(submitted_at=submitted_at, finished_at=self.read_clock(), reason="abandoned by the operator"),
         )
-        return Abandonment(finished, downloaded_to)
-
-    def download_artifacts(self, spec: JobSpec, instance_id: int) -> Path | None:
-        match spec.artifacts_directory:
-            case None:
-                return None
-            case str() as remote_directory:
-                endpoint = self.require_ssh_endpoint(instance_id)
-                return self.downloader.download(spec.name, endpoint, remote_directory)
-            case _:
-                assert_never(spec.artifacts_directory)
 
     def find_ssh_endpoint(self, name: str) -> SshEndpoint:
         record = self.read(name)
