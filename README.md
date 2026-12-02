@@ -102,7 +102,7 @@ Each command prints its result to stdout and each other message, such as an erro
 
 ## SSH access
 
-Each job gets a throwaway SSH key pair and a throwaway host key when you submit it. The instance receives the public half of your key and the private half of its host key. Your machine keeps the private key and pins the host key under `.llm-lab/access/<job name>`. `llm-lab jobs destroy` deletes them. The container runs `sshd` on port 2222, and Vast.ai maps that port to a public port, so the offer of a job must have direct ports.
+Each job gets a throwaway SSH key pair and a throwaway host key when you submit it. The instance receives the public half of your key and the private half of its host key. Your machine keeps the private key and pins the host key under `~/.local/state/llm-lab/access/<job name>`. `llm-lab jobs destroy` deletes them. The container runs `sshd` on port 2222, and Vast.ai maps that port to a public port, so the offer of a job must have direct ports.
 
 `llm-lab jobs ssh-config <name>` prints an SSH config block for the instance of the job. The block has the host name `<name>`, the mapped port, the user `root`, the key and the pinned host key. Use it with your own `ssh` and `rsync`:
 
@@ -113,7 +113,7 @@ ssh -F train.ssh -N -L 8000:127.0.0.1:8000 train
 rsync -e "ssh -F train.ssh" -a train:/workspace/output/ ./output/
 ```
 
-The default access directory `.llm-lab/access` is a relative path. Run `llm-lab jobs submit` and `llm-lab jobs ssh-config` from the same directory, or set `LLM_LAB_JOB_ACCESS_DIR` to an absolute path. The block holds absolute paths.
+The default access directory is `~/.local/state/llm-lab/access`. Set `LLM_LAB_JOB_ACCESS_DIR` to use a different directory. The block holds absolute paths.
 
 llm-lab does not run `ssh`. Your machine needs `ssh` only for the commands that you run with the block.
 

@@ -48,11 +48,11 @@ class Settings(BaseSettings):
         examples=[2222],
     )
     job_access_dir: Path = Field(
-        default=Path(".llm-lab/access"),
+        default_factory=lambda: Path.home() / ".local" / "state" / "llm-lab" / "access",
         description="Directory that holds the throwaway SSH key and the pinned host key of each job. "
-        "`llm-lab jobs submit` creates them, and `llm-lab jobs destroy` removes them. A relative path is relative to "
-        "the working directory of each command.",
-        examples=[".llm-lab/access"],
+        "`llm-lab jobs submit` creates them, and `llm-lab jobs destroy` removes them. The default is "
+        "`~/.local/state/llm-lab/access`. A relative path is relative to the working directory of each command.",
+        examples=["~/.local/state/llm-lab/access"],
     )
 
     @classmethod
