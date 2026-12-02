@@ -81,6 +81,18 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 
 When `max_lifetime_seconds` ends, the instance stops vLLM, the job reports the exit code 124, and the instance destroys itself after `ttl_seconds_after_finished`. The limit starts when the command starts, so it does not include the time that Vast.ai needs to pull the image.
 
+## Notebook session
+
+A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `TRL` in `llm-lab-trl`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
+
+1. Write a manifest with one of the two images and the command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`, and set `max_lifetime_seconds`. JupyterLab does not end by itself, so the limit is the control that stops the cost when your machine is off.
+2. Run `llm-lab jobs submit <manifest>`.
+3. Run `jupyter-server list` in a shell from `llm-lab jobs ssh <name>`. The command prints the URL of the server with its token.
+4. Run `llm-lab jobs forward <name> --remote-port 8888 --local-port 8888`, and open the URL from step 3.
+5. Run `llm-lab jobs destroy <name>` when you do not need the session.
+
+PyCharm and VS Code can also connect to the URL from step 3 as a remote Jupyter server. The notebook files then stay on your machine, and the cells run on the instance.
+
 ## DPO training
 
 A DPO job trains a LoRA adapter on preference pairs with the `trl dpo` program of the `llm-lab-trl` image. The job is a project of your own that holds an experiment file.
@@ -126,7 +138,9 @@ Jobs rent only hosts whose driver supports CUDA 13.0 or newer, unless the placem
 - `llm-lab-vllm` holds vLLM in `/opt/vllm`.
 - `llm-lab-trl` holds the training stack (TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/trl`.
 
-The two images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd` and `rsync`. The environment of each image is first on the `PATH`.
+The two images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
+
+JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
 
 The Image workflow builds the targets `vllm` and `trl` and pushes them to `ghcr.io/estasney/llm-lab-vllm:<commit SHA>` and `ghcr.io/estasney/llm-lab-trl:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
 
@@ -145,6 +159,7 @@ The build args:
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
 - `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.
 - `TENSORBOARD_VERSION`: the TensorBoard version.
+- `JUPYTERLAB_VERSION` and `IPYKERNEL_VERSION`: the versions of JupyterLab and of the kernel package in each environment.
 
 ### Training metrics
 

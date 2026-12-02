@@ -7,12 +7,15 @@ ARG TRL_VERSION=1.19.0
 ARG PEFT_VERSION=0.22.0
 ARG BITSANDBYTES_VERSION=0.50.2
 ARG TENSORBOARD_VERSION=2.21.0
+ARG JUPYTERLAB_VERSION=4.6.6
+ARG IPYKERNEL_VERSION=7.4.0
 
 FROM ${UV_IMAGE} AS uv
 
 # The two images share the layers of this stage, so both use the CUDA devel image that vLLM needs.
 FROM ${CUDA_IMAGE} AS base
 ARG PYTHON_VERSION
+ARG JUPYTERLAB_VERSION
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -27,6 +30,8 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=manual \
     UV_PYTHON_INSTALL_DIR=/opt/python \
     UV_PYTHON_PREFERENCE=only-managed \
+    UV_TOOL_DIR=/opt/uv-tools \
+    UV_TOOL_BIN_DIR=/usr/local/bin \
     PYTHONUNBUFFERED=1 \
     LANG=C.UTF-8 \
     CUDA_HOME=/usr/local/cuda
@@ -34,6 +39,11 @@ ENV UV_COMPILE_BYTECODE=1 \
 # A job installs its locked dependencies with uv when it starts, so the image keeps uv and one Python.
 COPY --from=uv /uv /uvx /bin/
 RUN uv python install "${PYTHON_VERSION}"
+
+# JupyterLab has its own environment. Its default kernel is removed, so a notebook runs only in a kernel of an image.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv tool install "jupyterlab==${JUPYTERLAB_VERSION}" --with-executables-from jupyter-server \
+ && rm -r /opt/uv-tools/jupyterlab/share/jupyter/kernels/python3
 
 COPY --chmod=755 docker/base/entrypoint.sh /usr/local/bin/llm-lab-entrypoint
 
@@ -44,6 +54,7 @@ CMD ["bash"]
 FROM base AS vllm
 ARG VLLM_VERSION
 ARG TORCH_BACKEND
+ARG IPYKERNEL_VERSION
 
 # vLLM compiles GPU kernels at runtime with nvcc and g++.
 RUN apt-get update \
@@ -54,9 +65,13 @@ RUN apt-get update \
 # The vLLM environment is about 20 GB.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/vllm \
- && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" "vllm==${VLLM_VERSION}"
+ && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" \
+    "vllm==${VLLM_VERSION}" "ipykernel==${IPYKERNEL_VERSION}"
 
 RUN /opt/vllm/bin/flashinfer download-kernels
+
+RUN /opt/vllm/bin/python -m ipykernel install --prefix /usr/local --name vllm --display-name vLLM \
+    --env VIRTUAL_ENV /opt/vllm
 
 ENV PATH=/opt/vllm/bin:$PATH
 
@@ -66,11 +81,15 @@ ARG TRL_VERSION
 ARG PEFT_VERSION
 ARG BITSANDBYTES_VERSION
 ARG TENSORBOARD_VERSION
+ARG IPYKERNEL_VERSION
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/trl \
  && uv pip install --python /opt/trl --torch-backend "${TORCH_BACKEND}" \
     "trl==${TRL_VERSION}" "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}" \
-    "tensorboard==${TENSORBOARD_VERSION}"
+    "tensorboard==${TENSORBOARD_VERSION}" "ipykernel==${IPYKERNEL_VERSION}"
+
+RUN /opt/trl/bin/python -m ipykernel install --prefix /usr/local --name trl --display-name TRL \
+    --env VIRTUAL_ENV /opt/trl
 
 ENV PATH=/opt/trl/bin:$PATH
