@@ -69,9 +69,18 @@ def report(record: JobRecord) -> None:
             assert_never(record.status)
 
 
-@app.command("submit", help="Start a job.")
-def submit_job(manifest: ManifestArgument, orchestrator: JobOrchestratorDep) -> None:
-    report(orchestrator.submit(load_job_spec(manifest)))
+type OfferOption = Annotated[
+    int,
+    typer.Option(
+        "--offer",
+        help="ID of the Vast.ai offer to rent. Find one with `vastai search offers`.",
+    ),
+]
+
+
+@app.command("submit", help="Start a job on a Vast.ai offer.")
+def submit_job(manifest: ManifestArgument, orchestrator: JobOrchestratorDep, *, offer: OfferOption) -> None:
+    report(orchestrator.submit(load_job_spec(manifest), offer))
 
 
 @app.command("schema", help="Print the JSON schema of job manifest files.")

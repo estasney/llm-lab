@@ -30,8 +30,6 @@ from llm_lab.settings import Settings
 
 
 class InstanceProvider(Protocol):
-    def find_offers(self, spec: JobSpec) -> Sequence[int]: ...
-
     def rent_offer(
         self, offer_id: int, spec: JobSpec, secrets: Mapping[SecretName, SecretStr], access: InstanceAccess
     ) -> int | None: ...
@@ -98,7 +96,7 @@ class JobOrchestrator:
         self.read_clock = read_clock
         self.sleep = sleep
 
-    def submit(self, spec: JobSpec) -> JobRecord:
+    def submit(self, spec: JobSpec, offer_id: int) -> JobRecord:
         previous = self.read_latest(spec.name)
         if previous is not None:
             match previous.status:
@@ -123,7 +121,7 @@ class JobOrchestrator:
         rented: list[int] = []
         recorded = False
         try:
-            status = self.rent_instance(spec, secrets, access, pending, rented)
+            status = self.rent_instance(offer_id, spec, secrets, access, pending, rented)
             record = submitted.model_copy(update={"status": status})
             self.record_transition(record)
             recorded = True
@@ -294,20 +292,25 @@ class JobOrchestrator:
 
     def rent_instance(
         self,
+        offer_id: int,
         spec: JobSpec,
         secrets: Mapping[SecretName, SecretStr],
         access: InstanceAccess,
         pending: Pending,
         rented: list[int],
     ) -> Running | Aborted:
-        for offer_id in self.provider.find_offers(spec):
-            instance_id = self.provider.rent_offer(offer_id, spec, secrets, access)
-            if instance_id is not None:
+        match self.provider.rent_offer(offer_id, spec, secrets, access):
+            case int() as instance_id:
                 rented.append(instance_id)
                 return Running(submitted_at=pending.submitted_at, instance_id=instance_id)
-        return Aborted(
-            submitted_at=pending.submitted_at, finished_at=self.read_clock(), reason="no offer was available to rent"
-        )
+            case None:
+                return Aborted(
+                    submitted_at=pending.submitted_at,
+                    finished_at=self.read_clock(),
+                    reason=f"offer {offer_id} is not available to rent",
+                )
+            case _ as instance_id:
+                assert_never(instance_id)
 
     def finish(
         self, record: JobRecord, known_instances: Sequence[int], status: Succeeded | Failed | Aborted

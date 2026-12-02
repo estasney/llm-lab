@@ -61,11 +61,6 @@ class Settings(BaseSettings):
         "Each later send multiplies the delay by the number of sends made.",
         examples=[2, 0.5],
     )
-    vast_offer_limit: PositiveInt = Field(
-        default=10,
-        description="Maximum number of offers that one search returns. A job tries them in the order that the placement sets.",
-        examples=[10],
-    )
     vast_log_tail_lines: PositiveInt = Field(
         default=200,
         description="Number of last log lines that are read from an instance to find the exit code of the job.",
