@@ -48,14 +48,7 @@ type JobNameArgument = Annotated[
 
 def load_job_spec(manifest: Path) -> JobSpec:
     with reading_yaml_file(manifest, "job manifest"):
-        spec = JobSpec.model_validate(yaml.safe_load(manifest.read_text()))
-    match spec.project:
-        case None:
-            return spec
-        case Path() as project:
-            return spec.model_copy(update={"project": manifest.parent / project})
-        case _:
-            assert_never(spec.project)
+        return JobSpec.model_validate(yaml.safe_load(manifest.read_text()))
 
 
 def report(record: JobRecord) -> None:

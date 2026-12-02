@@ -1,9 +1,7 @@
-import math
 import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -11,7 +9,6 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from pydantic import SecretStr
 
 from llm_lab.errors import CommandError
-from llm_lab.jobs.protocol import JobCode
 from llm_lab.settings import Settings
 
 
@@ -31,11 +28,6 @@ class InstanceAccess:
 class SshEndpoint:
     host: str
     port: int
-
-
-class CodeDelivery(StrEnum):
-    delivered = "delivered"
-    unreachable = "unreachable"
 
 
 def generate_key_pair() -> KeyPair:
@@ -120,32 +112,3 @@ class RsyncDownloader:
                 f"Run the command again, or destroy the job with --no-download."
             )
         return local_directory
-
-
-class RsyncUploader:
-    def __init__(self, settings: Settings, access: JobAccessStore) -> None:
-        self.settings = settings
-        self.access = access
-
-    def upload(self, job_name: str, endpoint: SshEndpoint, code: JobCode) -> CodeDelivery:
-        *ssh, host = self.access.build_ssh_command(job_name, endpoint)
-        ssh += ["-o", "BatchMode=yes", "-o", f"ConnectTimeout={math.ceil(self.settings.job_code_poll_seconds)}"]
-        command = [
-            "rsync",
-            "--times",
-            "--rsh",
-            shlex.join(ssh),
-            str(code.wheel),
-            f"{host}:{self.settings.job_code_directory.rstrip('/')}/",
-        ]
-        try:
-            status = subprocess.run(command, check=False).returncode
-        except FileNotFoundError as error:
-            raise CommandError("rsync is not installed. llm-lab needs it to upload the wheel of a job.") from error
-        match status:
-            case 0:
-                return CodeDelivery.delivered
-            case 255:
-                return CodeDelivery.unreachable
-            case _:
-                raise CommandError(f"rsync exited with status {status} during the upload of the job wheel.")
