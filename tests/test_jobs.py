@@ -208,7 +208,6 @@ def build_spec() -> JobSpec:
         environment={"SEED": "1"},
         secret_environment=(SecretName.hf_token,),
         disk_gb=40,
-        ttl_seconds_after_finished=600,
     )
 
 
@@ -220,8 +219,8 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
     Assert: the job is running on the instance of that offer, the only request to Vast.ai is the rent request of that
         offer, no request waited for a retry, the rent request has the image, the disk, the label, the environment
         with the secret value and the SSH keys, and a script that starts sshd, runs the quoted command one time,
-        stores and prints the exit code and then destroys the instance after the time to live, and the record and
-        the database have the secret name but not the secret value.
+        stores and prints the exit code and then keeps the container up, and the record and the database have the
+        secret name but not the secret value.
     """
     record = workbench.orchestrator.submit(build_spec(), 11)
 
@@ -266,9 +265,7 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
             "fi\n"
             "exit_code=$(cat /llm-lab-job-exit-code)\n"
             'echo "llm-lab-job-exit-code=$exit_code"\n'
-            "sleep 600\n"
-            'curl -fsS -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
-            '"https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"',
+            "sleep infinity",
         ],
     }
     assert "hf-secret-value" not in record.model_dump_json()
@@ -338,7 +335,7 @@ def test_cli_upgrade_reports_whether_it_applied_a_migration(
     first = CliRunner().invoke(app, ["db", "upgrade"], catch_exceptions=False)
     second = CliRunner().invoke(app, ["db", "upgrade"], catch_exceptions=False)
 
-    assert first.output == "Migrated to 54e0efa8cb45.\n"
+    assert first.output == "Migrated to c07ec0e5500d.\n"
     assert second.output == "Already current.\n"
 
 
@@ -450,6 +447,49 @@ def test_upgrade_deletes_the_artifacts_directory_from_stored_job_specs(tmp_path:
         ]
     engine.dispose()
     assert [record.spec for record in records] == [build_spec(), build_spec()]
+
+
+def test_upgrade_deletes_the_time_limits_and_the_time_to_live_from_stored_job_specs(tmp_path: Path) -> None:
+    """
+    Arrange: a database at the revision before the deletion of the time limits, with a stored record whose job spec
+        has a time to live, a maximum lifetime, an after_command and a time limit for the after_command, and a
+        stored record with a time to live whose time limits are null.
+    Act: upgrade the database to the head revision.
+    Assert: each stored record loads as a job record, and its spec is the spec without the time limits and the time
+        to live.
+    """
+    engine = Settings(job_database_path=tmp_path / "old.sqlite3").database_engine
+    config = build_migration_config(engine)
+    command.upgrade(config, "54e0efa8cb45")
+    status = {"condition": "pending", "submitted_at": "2026-01-01T00:00:00Z"}
+    with_after_command = build_spec().model_copy(update={"after_command": ("upload",)})
+    stored = [
+        {
+            "spec": with_after_command.model_dump(mode="json")
+            | {"ttl_seconds_after_finished": 600, "max_lifetime_seconds": 7200, "after_command_timeout_seconds": 900},
+            "status": status,
+        },
+        {
+            "spec": build_spec().model_dump(mode="json")
+            | {"ttl_seconds_after_finished": 600, "max_lifetime_seconds": None, "after_command_timeout_seconds": None},
+            "status": status,
+        },
+    ]
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO job_transitions (name, condition, record) VALUES ('train', 'pending', :record)"),
+            [{"record": json.dumps(record)} for record in stored],
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        records = [
+            JobRecord.model_validate_json(record)
+            for record in connection.execute(text("SELECT record FROM job_transitions")).scalars()
+        ]
+    engine.dispose()
+    assert [record.spec for record in records] == [with_after_command, build_spec()]
 
 
 def test_sync_leaves_a_job_running_while_its_command_has_not_reported_an_exit_code(workbench: Workbench) -> None:
@@ -760,16 +800,15 @@ def test_unknown_job_name_is_rejected(workbench: Workbench) -> None:
         {"name": "Not/A/Name"},
         {"command": []},
         {"retries": 2},
-        {"ttl_seconds_after_finished": 0},
-        {"max_lifetime_seconds": 0},
+        {"ttl_seconds_after_finished": 600},
+        {"max_lifetime_seconds": 7200},
         {"environment": {"HF_TOKEN": "plain"}},
         {"secret_environment": ["WANDB_API_KEY"]},
         {"placement": {"kind": "offer", "offer_id": 11}},
         {"project": "/work/train-job"},
         {"artifacts_directory": "/workspace/artifacts"},
         {"after_command": []},
-        {"after_command": ["upload"], "after_command_timeout_seconds": 0},
-        {"after_command_timeout_seconds": 600},
+        {"after_command": ["upload"], "after_command_timeout_seconds": 600},
     ],
 )
 def test_invalid_manifest_is_rejected(change: dict[str, object]) -> None:
@@ -803,7 +842,7 @@ def test_cli_submits_a_manifest_file_and_reports_the_job_from_the_database(
     manifest = tmp_path / "job.yaml"
     manifest.write_text(
         "name: train\nimage: ghcr.io/example/train:1\ncommand: [python, train.py]\ndisk_gb: 40\n"
-        "ttl_seconds_after_finished: 600\nsecret_environment: [HF_TOKEN]\n"
+        "secret_environment: [HF_TOKEN]\n"
     )
     overridden = app.with_dependency_overrides(
         {
@@ -1005,69 +1044,33 @@ def test_cli_forwards_a_local_port_to_a_port_of_the_instance_through_the_job_ssh
     ]
 
 
-def test_instance_stops_the_command_when_the_maximum_lifetime_of_the_job_ends(workbench: Workbench) -> None:
+def test_instance_runs_the_after_command_one_time_before_it_reports_the_exit_code(workbench: Workbench) -> None:
     """
-    Arrange: a fake Vast.ai with offers, and a job spec with a maximum lifetime.
+    Arrange: a job spec with an after_command.
     Act: submit the job.
-    Assert: the script of the rent request runs the quoted command under a timeout of the maximum lifetime that
-        kills the command after the stop time.
+    Assert: after the command, the script stores the exit code, runs the quoted after_command with the exit code in
+        LLM_LAB_JOB_EXIT_CODE, marks the after_command as started before it runs so that a restart does not run it
+        again, then prints the exit code and only then keeps the container up.
     """
-    workbench.orchestrator.submit(build_spec().model_copy(update={"max_lifetime_seconds": 7200}), 11)
-
-    script = json.loads(workbench.vast.requests[-1].content)["args"][2]
-    assert (
-        "\ntimeout -k 60 7200 sh -c 'python train.py --note '\"'\"'two words'\"'\"''\n"
-        'echo "$?" > /llm-lab-job-exit-code\n'
-    ) in script
-
-
-@pytest.mark.parametrize(
-    ("timeout_seconds", "after_command_line"),
-    [
-        (None, 'LLM_LAB_JOB_EXIT_CODE="$exit_code" sh -c \'upload "$OUT"\''),
-        (
-            900,
-            "LLM_LAB_JOB_EXIT_CODE=\"$exit_code\" timeout -k 60 900 sh -c 'sh -c '\"'\"'upload \"$OUT\"'\"'\"''",
-        ),
-    ],
-)
-def test_instance_runs_the_after_command_one_time_before_it_reports_the_exit_code(
-    workbench: Workbench, timeout_seconds: int | None, after_command_line: str
-) -> None:
-    """
-    Arrange: a job spec with a maximum lifetime and an after_command, without or with a time limit for the
-        after_command.
-    Act: submit the job.
-    Assert: after the time-limited command, the script stores the exit code, runs the quoted after_command with the
-        exit code in LLM_LAB_JOB_EXIT_CODE and under a timeout of its own time limit when it has one, marks the
-        after_command as started before it runs so that a restart does not run it again, then prints the exit code
-        and only then waits for the time to live.
-    """
-    spec = build_spec().model_copy(
-        update={
-            "max_lifetime_seconds": 7200,
-            "after_command": ("sh", "-c", 'upload "$OUT"'),
-            "after_command_timeout_seconds": timeout_seconds,
-        }
-    )
+    spec = build_spec().model_copy(update={"after_command": ("sh", "-c", 'upload "$OUT"')})
 
     workbench.orchestrator.submit(spec, 11)
 
     script = json.loads(workbench.vast.requests[-1].content)["args"][2]
     expected = (
         "if [ ! -e /llm-lab-job-exit-code ]; then\n"
-        "timeout -k 60 7200 sh -c 'python train.py --note '\"'\"'two words'\"'\"''\n"
+        "python train.py --note 'two words'\n"
         'echo "$?" > /llm-lab-job-exit-code\n'
         "fi\n"
         "exit_code=$(cat /llm-lab-job-exit-code)\n"
         "if [ ! -e /llm-lab-after-command-started ]; then\n"
         "touch /llm-lab-after-command-started\n"
-        f"{after_command_line}\n"
+        'LLM_LAB_JOB_EXIT_CODE="$exit_code" sh -c \'upload "$OUT"\'\n'
         "fi\n"
         'echo "llm-lab-job-exit-code=$exit_code"\n'
-        "sleep 600\n"
+        "sleep infinity"
     )
-    assert expected in script
+    assert script.endswith(expected)
 
 
 def test_committed_manifest_schema_matches_the_schema_command() -> None:

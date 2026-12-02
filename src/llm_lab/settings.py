@@ -76,13 +76,6 @@ class Settings(BaseSettings):
         description="Directory that holds the throwaway SSH key and the pinned host key of each running job.",
         examples=[".llm-lab/access"],
     )
-    job_stop_timeout_seconds: PositiveInt = Field(
-        default=60,
-        description="Time in seconds that the command of a job gets to stop after its max_lifetime_seconds ends, "
-        "and that the after_command gets to stop after its after_command_timeout_seconds ends, before the instance "
-        "kills it.",
-        examples=[60],
-    )
     job_forward_remote_port: Annotated[int, Field(ge=1, le=65535)] = Field(
         default=8000,
         description="Port on the instance that `llm-lab jobs forward` connects to when the command has no "

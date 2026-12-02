@@ -59,25 +59,6 @@
       "title": "Disk Gb",
       "type": "number"
     },
-    "ttl_seconds_after_finished": {
-      "exclusiveMinimum": 0,
-      "title": "Ttl Seconds After Finished",
-      "type": "integer"
-    },
-    "max_lifetime_seconds": {
-      "anyOf": [
-        {
-          "exclusiveMinimum": 0,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Time limit in seconds for the command. Without it, the command has no time limit.",
-      "title": "Max Lifetime Seconds"
-    },
     "after_command": {
       "anyOf": [
         {
@@ -94,28 +75,13 @@
       "default": null,
       "description": "Command that the instance runs one time after the command ends. LLM_LAB_JOB_EXIT_CODE holds the exit code of the command.",
       "title": "After Command"
-    },
-    "after_command_timeout_seconds": {
-      "anyOf": [
-        {
-          "exclusiveMinimum": 0,
-          "type": "integer"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Time limit in seconds for the after_command. Without it, the after_command has no time limit.",
-      "title": "After Command Timeout Seconds"
     }
   },
   "required": [
     "name",
     "image",
     "command",
-    "disk_gb",
-    "ttl_seconds_after_finished"
+    "disk_gb"
   ],
   "title": "JobSpec",
   "type": "object"
