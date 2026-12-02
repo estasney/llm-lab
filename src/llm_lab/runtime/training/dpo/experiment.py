@@ -1,0 +1,88 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveFloat, PositiveInt
+
+from llm_lab.runtime.training.dataset import DatasetSource
+from llm_lab.runtime.training.hub import HubRepositoryName
+from llm_lab.runtime.training.output import TrainingOutput
+
+type ColumnName = Annotated[str, Field(min_length=1)]
+
+
+class BaseModelSource(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: HubRepositoryName
+    revision: Annotated[str, Field(min_length=1)] | None = Field(
+        default=None, description="Branch, tag or commit of the model repository. Without it, the default branch."
+    )
+
+
+class PairColumns(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    prompt: ColumnName = Field(default="prompt", description="Column that holds the prompt.")
+    chosen: ColumnName = Field(default="chosen", description="Column that holds the preferred answer.")
+    rejected: ColumnName = Field(default="rejected", description="Column that holds the answer to move away from.")
+
+
+class LoraAdapter(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rank: PositiveInt = Field(default=16, description="Rank of the LoRA matrices.")
+    alpha: PositiveFloat = Field(
+        default=32, description="Scale of the LoRA update. The update has the weight alpha / rank."
+    )
+    dropout: Annotated[float, Field(ge=0, lt=1)] = Field(
+        default=0.05, description="Dropout probability of the LoRA layers."
+    )
+    target_modules: Literal["all-linear"] | Annotated[tuple[str, ...], Field(min_length=1)] = Field(
+        default="all-linear",
+        description="Modules that get an adapter: all linear layers except the output layer, or a list of module names.",
+    )
+
+
+class DpoLoss(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    beta: PositiveFloat = Field(
+        default=0.1,
+        description="Strength of the pull toward the base model. A higher value keeps the trained model nearer to it.",
+    )
+
+
+class Optimization(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    learning_rate: PositiveFloat = Field(description="Initial learning rate of AdamW.", examples=[5e-6])
+    epochs: PositiveFloat = Field(description="Number of passes over the training records.", examples=[1, 3])
+    batch_size: PositiveInt = Field(description="Number of pairs in one forward pass on each GPU.", examples=[4])
+    gradient_accumulation_steps: PositiveInt = Field(
+        default=1, description="Number of forward passes for one optimizer step."
+    )
+    max_length: PositiveInt = Field(
+        default=1024, description="Maximum number of tokens of a prompt with its answer. Longer records lose their end."
+    )
+    seed: NonNegativeInt = Field(default=0, description="Seed for the record split, the record order and the adapter.")
+
+
+class Evaluation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    fraction: Annotated[float, Field(gt=0, lt=1)] = Field(
+        description="Fraction of the records that the training does not use and the evaluation does.", examples=[0.05]
+    )
+    every_steps: PositiveInt = Field(description="Number of optimizer steps between two evaluations.", examples=[50])
+
+
+class DpoExperiment(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model: BaseModelSource
+    dataset: DatasetSource
+    columns: PairColumns = Field(default_factory=PairColumns)
+    adapter: LoraAdapter = Field(default_factory=LoraAdapter)
+    loss: DpoLoss = Field(default_factory=DpoLoss)
+    optimization: Optimization
+    evaluation: Evaluation
+    output: TrainingOutput
