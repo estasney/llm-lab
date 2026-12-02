@@ -4,7 +4,6 @@ version = "0.3.12"
 description = "Run jobs on rented Vast.ai instances and manage their lifecycle."
 requires-python = ">=3.12"
 dependencies = [
-    "alembic>=1.20.1",
     "cryptography>=50.0.2",
     "httpx>=0.28.1",
     "keyring>=25.7.0",
@@ -12,7 +11,6 @@ dependencies = [
     "pydantic-settings>=2.16.3",
     "pyyaml>=6.0.4",
     "questionary>=2.1.1",
-    "sqlalchemy>=2.1.9",
     "typer>=0.29.2",
 ]
 

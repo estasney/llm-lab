@@ -33,9 +33,8 @@ The manifest does not select the machine. You give a Vast.ai offer ID to `llm-la
 - The variable `LLM_LAB_JOB_EXIT_CODE` holds the exit code of the command. The after_command also gets the `environment` and `secret_environment` of the job.
 - llm-lab sets no time limit. A job that needs one writes the `timeout` program in its own command. The after_command still runs after `timeout` stops the command.
 - The exit code of the after_command does not change the result of the job. Its output goes to the instance log.
-- The instance writes the exit code of the job to the log only after the after_command ends. Until then, `llm-lab jobs status` reports the job as running and does not destroy the instance.
 - If the container restarts while the after_command runs, the after_command does not start again.
-- A job that must end its own instance can call the Vast.ai API from its after_command. Vast.ai sets `CONTAINER_ID` and `CONTAINER_API_KEY` in the container. The instance then does not write the exit code to the log, so `llm-lab jobs status` records the job as aborted.
+- A job that must end its own instance can call the Vast.ai API from its after_command. Vast.ai sets `CONTAINER_ID` and `CONTAINER_API_KEY` in the container.
 
 ## Code of a job
 
@@ -72,26 +71,42 @@ Other query fields:
 
 ## Lifecycle
 
-1. `llm-lab jobs submit <manifest> --offer <offer ID>` rents the offer and records the job. If Vast.ai does not rent the offer, the job is aborted. Find a new offer and submit again.
-2. The job writes its exit code to the instance log. When the job has an `after_command`, the instance writes the exit code after the after_command ends. After the command and the after_command end, the instance stays up and costs money until you run `llm-lab jobs status <name>`, which records the result and destroys the instance, or `llm-lab jobs destroy <name>`.
-3. `llm-lab jobs list`, `llm-lab jobs history <name>` and `llm-lab jobs sync` show and refresh the recorded jobs.
+llm-lab keeps no record of jobs. The Vast.ai label of an instance is `llm-lab-job-<name>`, and each command finds the instance of a job by that label. `vastai show instances` lists all your instances.
 
-## Stopping a job and SSH access
+- `llm-lab jobs submit <manifest> --offer <offer ID>` rents the offer and prints the instance ID. It refuses a job name that has an instance. If Vast.ai does not rent the offer, the command fails and leaves no instance. Find a new offer and submit again.
+- `llm-lab jobs status <name>` prints one line about what Vast.ai shows: `absent`, `running instance=<ID>`, `finished instance=<ID> exit_code=<code>`, or `halted instance=<ID> state=<Vast.ai state>` when the instance stopped before its log had an exit code. The instance writes the exit code to its log when the command ends, before the after_command starts. The command changes nothing.
+- `llm-lab jobs destroy <name>` destroys each instance of the job and deletes its SSH keys. The after_command does not run if it has not started.
 
-Each job gets a throwaway SSH key pair and a throwaway host key when you submit it. The instance receives the public half of your key and the private half of its host key. Your machine keeps the private key and pins the host key under `.llm-lab/access/<job name>`, and llm-lab deletes them when the job finishes. The container runs `sshd` on port 2222, and Vast.ai maps that port to a public port, so the offer of a job must have direct ports.
+The instance costs money until you run `llm-lab jobs destroy <name>`. It stays up after the command and the after_command end.
 
-- `llm-lab jobs ssh <name>` opens a shell on the instance of a running job.
-- `llm-lab jobs destroy <name>` destroys the instance at once. The after_command of the job does not run.
+`llm-lab jobs status` exits with code 0 when it can report, also when the command of the job failed. It exits with code 1 when it cannot report, for example when Vast.ai returns an error or when the job has more than one instance.
 
-Your machine needs `ssh` for `llm-lab jobs ssh` and `llm-lab jobs forward`.
+Each command prints its result to stdout and each other message, such as an error, to stderr.
+
+## SSH access
+
+Each job gets a throwaway SSH key pair and a throwaway host key when you submit it. The instance receives the public half of your key and the private half of its host key. Your machine keeps the private key and pins the host key under `.llm-lab/access/<job name>`. `llm-lab jobs destroy` deletes them. The container runs `sshd` on port 2222, and Vast.ai maps that port to a public port, so the offer of a job must have direct ports.
+
+`llm-lab jobs ssh-config <name>` prints an SSH config block for the instance of the job. The block has the host name `<name>`, the mapped port, the user `root`, the key and the pinned host key. Use it with your own `ssh` and `rsync`:
+
+```shell
+llm-lab jobs ssh-config train > train.ssh
+ssh -F train.ssh train
+ssh -F train.ssh -N -L 8000:127.0.0.1:8000 train
+rsync -e "ssh -F train.ssh" -a train:/workspace/output/ ./output/
+```
+
+The default access directory `.llm-lab/access` is a relative path. Run `llm-lab jobs submit` and `llm-lab jobs ssh-config` from the same directory, or set `LLM_LAB_JOB_ACCESS_DIR` to an absolute path. The block holds absolute paths.
+
+llm-lab does not run `ssh`. Your machine needs `ssh` only for the commands that you run with the block.
 
 ## Remote vLLM server
 
-A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only on the loopback interface of the instance, so the instance opens no public port for it. Your machine reaches it through an SSH port forward that uses the throwaway key and the pinned host key of the job.
+A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only on the loopback interface of the instance, so the instance opens no public port for it. Your machine reaches it through an SSH port forward.
 
 1. Write a manifest with the `llm-lab-vllm` image and a command such as `[vllm, serve, <model>, --host, 127.0.0.1, --port, "8000"]`. The server does not end by itself, so the instance runs and costs money until you run `llm-lab jobs destroy <name>`.
 2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
-3. Run `llm-lab jobs forward <name>`. The command forwards `127.0.0.1:8000` on your machine to port 8000 on the instance until you press Ctrl+C. Use `--remote-port` and `--local-port` for other ports, or set `LLM_LAB_JOB_FORWARD_REMOTE_PORT` and `LLM_LAB_JOB_FORWARD_LOCAL_PORT` to change the defaults.
+3. Run `llm-lab jobs ssh-config <name> > <name>.ssh`, then `ssh -F <name>.ssh -N -L 8000:127.0.0.1:8000 <name>`. The forward runs until you press Ctrl+C.
 4. Send requests to `http://127.0.0.1:8000/v1`. The requests fail until vLLM has loaded the model.
 5. Run `llm-lab jobs destroy <name>` when you do not need the server.
 
@@ -101,17 +116,17 @@ A notebook session is a job whose command is `jupyter-lab`. Each image holds Jup
 
 1. Write a manifest with one of the two images and the command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`. JupyterLab does not end by itself, so the instance runs and costs money until you run `llm-lab jobs destroy <name>`.
 2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
-3. Run `jupyter-server list` in a shell from `llm-lab jobs ssh <name>`. The command prints the URL of the server with its token.
-4. Run `llm-lab jobs forward <name> --remote-port 8888 --local-port 8888`, and open the URL from step 3.
-5. Run `llm-lab jobs destroy <name>` when you do not need the session.
+3. Run `llm-lab jobs ssh-config <name> > <name>.ssh`.
+4. Run `jupyter-server list` in a shell from `ssh -F <name>.ssh <name>`. The command prints the URL of the server with its token.
+5. Run `ssh -F <name>.ssh -N -L 8888:127.0.0.1:8888 <name>`, and open the URL from step 4.
+6. Run `llm-lab jobs destroy <name>` when you do not need the session.
 
-PyCharm and VS Code can also connect to the URL from step 3 as a remote Jupyter server. The notebook files then stay on your machine, and the cells run on the instance.
+PyCharm and VS Code can also connect to the URL from step 4 as a remote Jupyter server. The notebook files then stay on your machine, and the cells run on the instance.
 
 ## Setup
 
 1. Install the tool with `uv tool install llm-lab-runtime`, or run `uv sync` in a clone of this repository.
-2. Run `llm-lab db upgrade` to create the job database.
-3. Run `llm-lab secrets set VAST_API_KEY`. Run `llm-lab secrets set HF_TOKEN` if a job lists `HF_TOKEN` in `secret_environment`. Use a fine-grained token, because the instance runs on a machine that you do not control.
+2. Run `llm-lab secrets set VAST_API_KEY`. Run `llm-lab secrets set HF_TOKEN` if a job lists `HF_TOKEN` in `secret_environment`. Use a fine-grained token, because the instance runs on a machine that you do not control.
 
 The images use CUDA 13.0. Rent only offers whose driver supports CUDA 13.0 or newer, with `cuda_vers>=13` in the query. See [Finding an offer](#finding-an-offer).
 
@@ -150,8 +165,9 @@ The build args:
 The `llm-lab-trl` image holds TensorBoard, which reads the metrics from files on the instance and uses no external service.
 
 1. Run `trl` with `--report_to tensorboard`. The trainer writes the losses and the evaluation metrics to the directory `runs` in its output directory.
-2. Run `tensorboard --logdir <output directory>/runs --port 6006` in a shell from `llm-lab jobs ssh <name>`.
-3. Run `llm-lab jobs forward <name> --remote-port 6006 --local-port 6006`, and open `http://127.0.0.1:6006`.
+2. Run `llm-lab jobs ssh-config <name> > <name>.ssh`.
+3. Run `tensorboard --logdir <output directory>/runs --port 6006` in a shell from `ssh -F <name>.ssh <name>`.
+4. Run `ssh -F <name>.ssh -N -L 6006:127.0.0.1:6006 <name>`, and open `http://127.0.0.1:6006`.
 
 ## Publishing
 

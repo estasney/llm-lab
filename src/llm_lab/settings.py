@@ -1,35 +1,18 @@
 import os
-from functools import cache, cached_property
+from functools import cache
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, PositiveFloat, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
-from sqlalchemy import URL, Engine, create_engine, event
-from sqlalchemy.engine.interfaces import DBAPIConnection
-from sqlalchemy.pool import ConnectionPoolEntry
 
 from llm_lab.dependencies import Depends
 from llm_lab.keyring_settings import KeyringEntry, SecretName, SecretSettingsSource, read_keyring_password
 
 
-def apply_sqlite_pragmas(dbapi_connection: DBAPIConnection, connection_record: ConnectionPoolEntry) -> None:
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.execute("PRAGMA journal_mode=WAL")
-    cursor.execute("PRAGMA synchronous=NORMAL")
-    cursor.execute("PRAGMA busy_timeout=5000")
-    cursor.close()
-
-
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LLM_LAB_")
 
-    job_database_path: Path = Field(
-        default=Path(".llm-lab/jobs.sqlite3"),
-        description="Path of the SQLite database file that holds the state transitions of each job.",
-        examples=[".llm-lab/jobs.sqlite3", "/var/lib/llm-lab/jobs.sqlite3"],
-    )
     hf_token: Annotated[SecretStr | None, KeyringEntry(service="llm-lab", username=SecretName.hf_token)] = Field(
         default=None,
         description="Hugging Face access token that a job receives as HF_TOKEN when its manifest lists HF_TOKEN in "
@@ -73,19 +56,10 @@ class Settings(BaseSettings):
     )
     job_access_dir: Path = Field(
         default=Path(".llm-lab/access"),
-        description="Directory that holds the throwaway SSH key and the pinned host key of each running job.",
+        description="Directory that holds the throwaway SSH key and the pinned host key of each job. "
+        "`llm-lab jobs submit` creates them, and `llm-lab jobs destroy` removes them. A relative path is relative to "
+        "the working directory of each command.",
         examples=[".llm-lab/access"],
-    )
-    job_forward_remote_port: Annotated[int, Field(ge=1, le=65535)] = Field(
-        default=8000,
-        description="Port on the instance that `llm-lab jobs forward` connects to when the command has no "
-        "--remote-port.",
-        examples=[8000],
-    )
-    job_forward_local_port: Annotated[int, Field(ge=1, le=65535)] = Field(
-        default=8000,
-        description="Port on this machine that `llm-lab jobs forward` listens on when the command has no --local-port.",
-        examples=[8000],
     )
 
     @classmethod
@@ -103,13 +77,6 @@ class Settings(BaseSettings):
             SecretSettingsSource(settings_cls, lambda entry: os.environ.get(entry.username)),
             SecretSettingsSource(settings_cls, read_keyring_password),
         )
-
-    @cached_property
-    def database_engine(self) -> Engine:
-        self.job_database_path.parent.mkdir(parents=True, exist_ok=True)
-        engine = create_engine(URL.create("sqlite", database=str(self.job_database_path)))
-        event.listen(engine, "connect", apply_sqlite_pragmas)
-        return engine
 
 
 @cache

@@ -1,27 +1,11 @@
-from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime
+from collections.abc import Mapping, Sequence
 from typing import Protocol, assert_never
 
 from pydantic import SecretStr
-from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import InstanceAccess, SshEndpoint
-from llm_lab.jobs.protocol import (
-    Aborted,
-    Active,
-    Completed,
-    Failed,
-    Halted,
-    JobRecord,
-    JobSpec,
-    Pending,
-    Running,
-    Succeeded,
-    conclude,
-)
-from llm_lab.jobs.tables import JobTransitionRow, select_latest_transitions
+from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec
 from llm_lab.keyring_settings import SecretName
 from llm_lab.settings import Settings
 
@@ -29,7 +13,7 @@ from llm_lab.settings import Settings
 class InstanceProvider(Protocol):
     def rent_offer(
         self, offer_id: int, spec: JobSpec, secrets: Mapping[SecretName, SecretStr], access: InstanceAccess
-    ) -> int | None: ...
+    ) -> int: ...
 
     def observe(self, instance_id: int) -> Active | Completed | Halted: ...
 
@@ -55,113 +39,59 @@ class JobOrchestrator:
         self,
         settings: Settings,
         provider: InstanceProvider,
-        session: Session,
         secret_source: SecretSource,
         access_keys: AccessKeyStore,
-        read_clock: Callable[[], datetime],
     ) -> None:
         self.settings = settings
         self.provider = provider
-        self.access_keys = access_keys
         self.secret_source = secret_source
-        self.session = session
-        self.read_clock = read_clock
+        self.access_keys = access_keys
 
-    def submit(self, spec: JobSpec, offer_id: int) -> JobRecord:
-        previous = self.read_latest(spec.name)
-        if previous is not None:
-            match previous.status:
-                case Pending() | Running():
-                    raise CommandError(f"Job {spec.name} is not finished. Run `llm-lab jobs status {spec.name}`.")
-                case Succeeded() | Failed() | Aborted():
-                    pass
-                case _:
-                    assert_never(previous.status)
+    def submit(self, spec: JobSpec, offer_id: int) -> int:
         secrets = {name: self.secret_source.read(name) for name in spec.secret_environment}
-        pending = Pending(submitted_at=self.read_clock())
-        submitted = JobRecord(spec=spec, status=pending)
-        self.record_transition(submitted)
-        access = self.access_keys.create(spec.name)
-        rented: list[int] = []
-        recorded = False
-        try:
-            status = self.rent_instance(offer_id, spec, secrets, access, pending, rented)
-            record = submitted.model_copy(update={"status": status})
-            self.record_transition(record)
-            recorded = True
-        finally:
-            if not recorded:
-                self.destroy_instances(spec.name, rented)
-                self.access_keys.remove(spec.name)
-        match status:
-            case Running():
-                return record
-            case Aborted():
-                self.access_keys.remove(spec.name)
-                return record
-            case _:
-                assert_never(status)
-
-    def sync(self, name: str) -> JobRecord:
-        record = self.read(name)
-        match record.status:
-            case Pending(submitted_at=submitted_at):
-                return self.finish(
-                    record,
-                    [],
-                    Aborted(
-                        submitted_at=submitted_at,
-                        finished_at=self.read_clock(),
-                        reason="the submission stopped before an instance was recorded",
-                    ),
+        match self.provider.find_instances(spec.name):
+            case []:
+                pass
+            case instance_ids:
+                raise CommandError(
+                    f"Job {spec.name} exists on Vast.ai. Instance IDs: {', '.join(map(str, instance_ids))}. "
+                    f"Run `llm-lab jobs destroy {spec.name}` before you submit it again."
                 )
-            case Running(instance_id=instance_id) as running:
-                observation = self.provider.observe(instance_id)
-                match observation:
-                    case Active():
-                        return record
-                    case Completed() | Halted():
-                        return self.finish(record, [instance_id], conclude(running, self.read_clock(), observation))
-                    case _:
-                        assert_never(observation)
-            case Succeeded() | Failed() | Aborted():
-                return record
-            case _:
-                assert_never(record.status)
+        access = self.access_keys.create(spec.name)
+        # A rent request can create the instance and still fail, so a failed submit destroys each instance of the job.
+        rented = False
+        try:
+            instance_id = self.provider.rent_offer(offer_id, spec, secrets, access)
+            rented = True
+        finally:
+            if not rented:
+                self.destroy(spec.name)
+        return instance_id
 
-    def sync_all(self) -> Sequence[JobRecord]:
-        names = [row.name for row in self.session.scalars(select_latest_transitions())]
-        return [self.sync(name) for name in names]
+    def observe(self, name: str) -> Absent | Active | Completed | Halted:
+        match self.find_instance(name):
+            case None:
+                return Absent()
+            case int() as instance_id:
+                return self.provider.observe(instance_id)
+            case _ as instance_id:
+                assert_never(instance_id)
 
-    def abandon(self, name: str) -> JobRecord:
-        record = self.read(name)
-        match record.status:
-            case Pending(submitted_at=submitted_at):
-                known_instances: list[int] = []
-            case Running(submitted_at=submitted_at, instance_id=instance_id):
-                known_instances = [instance_id]
-            case Succeeded() | Failed() | Aborted():
-                self.destroy_instances(name, [])
-                return record
-            case _:
-                assert_never(record.status)
-        return self.finish(
-            record,
-            known_instances,
-            Aborted(submitted_at=submitted_at, finished_at=self.read_clock(), reason="abandoned by the operator"),
-        )
+    def destroy(self, name: str) -> Sequence[int]:
+        instance_ids = self.provider.find_instances(name)
+        for instance_id in instance_ids:
+            self.provider.destroy(instance_id)
+        self.access_keys.remove(name)
+        return instance_ids
 
     def find_ssh_endpoint(self, name: str) -> SshEndpoint:
-        record = self.read(name)
-        match record.status:
-            case Running(instance_id=instance_id):
-                return self.require_ssh_endpoint(instance_id)
-            case Pending() | Succeeded() | Failed() | Aborted():
-                raise CommandError(f"Job {name} is {record.status.condition}, so it has no instance to connect to.")
-            case _:
-                assert_never(record.status)
-
-    def require_ssh_endpoint(self, instance_id: int) -> SshEndpoint:
+        match self.find_instance(name):
+            case None:
+                raise CommandError(f"Job {name} has no instance to connect to.")
+            case int() as instance_id:
+                pass
+            case _ as instance_id:
+                assert_never(instance_id)
         match self.provider.find_ssh_endpoint(instance_id):
             case SshEndpoint() as endpoint:
                 return endpoint
@@ -172,63 +102,14 @@ class JobOrchestrator:
             case _ as endpoint:
                 assert_never(endpoint)
 
-    def read(self, name: str) -> JobRecord:
-        record = self.read_latest(name)
-        if record is None:
-            raise CommandError(f"No job has the name {name}.")
-        return record
-
-    def read_latest(self, name: str) -> JobRecord | None:
-        record = self.session.scalar(
-            select(JobTransitionRow.record)
-            .where(JobTransitionRow.name == name)
-            .order_by(JobTransitionRow.sequence.desc())
-            .limit(1)
-        )
-        return None if record is None else JobRecord.model_validate_json(record)
-
-    def record_transition(self, record: JobRecord) -> None:
-        self.session.add(
-            JobTransitionRow(
-                name=record.spec.name, condition=record.status.condition.value, record=record.model_dump_json()
-            )
-        )
-        self.session.commit()
-
-    def rent_instance(
-        self,
-        offer_id: int,
-        spec: JobSpec,
-        secrets: Mapping[SecretName, SecretStr],
-        access: InstanceAccess,
-        pending: Pending,
-        rented: list[int],
-    ) -> Running | Aborted:
-        match self.provider.rent_offer(offer_id, spec, secrets, access):
-            case int() as instance_id:
-                rented.append(instance_id)
-                return Running(submitted_at=pending.submitted_at, instance_id=instance_id)
-            case None:
-                return Aborted(
-                    submitted_at=pending.submitted_at,
-                    finished_at=self.read_clock(),
-                    reason=f"offer {offer_id} is not available to rent",
+    def find_instance(self, name: str) -> int | None:
+        match self.provider.find_instances(name):
+            case []:
+                return None
+            case [instance_id]:
+                return instance_id
+            case instance_ids:
+                raise CommandError(
+                    f"Job {name} has more than one instance. Instance IDs: {', '.join(map(str, instance_ids))}. "
+                    f"Run `llm-lab jobs destroy {name}` to destroy them."
                 )
-            case _ as instance_id:
-                assert_never(instance_id)
-
-    def finish(
-        self, record: JobRecord, known_instances: Sequence[int], status: Succeeded | Failed | Aborted
-    ) -> JobRecord:
-        self.destroy_instances(record.spec.name, known_instances)
-        self.access_keys.remove(record.spec.name)
-        finished = record.model_copy(update={"status": status})
-        self.record_transition(finished)
-        return finished
-
-    def destroy_instances(self, job_name: str, known_instances: Sequence[int]) -> None:
-        for instance_id in known_instances:
-            self.provider.destroy(instance_id)
-        for instance_id in self.provider.find_instances(job_name):
-            if instance_id not in known_instances:
-                self.provider.destroy(instance_id)
