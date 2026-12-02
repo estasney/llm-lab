@@ -1,0 +1,497 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "BaseModelSource": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/HubRepositoryName"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Branch, tag or commit of the model repository. Without it, the default branch.",
+          "title": "Revision"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BaseModelSource",
+      "type": "object"
+    },
+    "BucketDataset": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "bucket",
+          "title": "Kind",
+          "type": "string"
+        },
+        "bucket": {
+          "$ref": "#/$defs/BucketName"
+        },
+        "path": {
+          "$ref": "#/$defs/BucketPath"
+        },
+        "format": {
+          "$ref": "#/$defs/DatasetFileFormat"
+        }
+      },
+      "required": [
+        "kind",
+        "bucket",
+        "path",
+        "format"
+      ],
+      "title": "BucketDataset",
+      "type": "object"
+    },
+    "BucketName": {
+      "description": "Name of a bucket on the Hugging Face Hub, with its namespace.",
+      "examples": [
+        "my-name/experiments"
+      ],
+      "pattern": "^[\\w.-]+/[\\w.-]+$",
+      "type": "string"
+    },
+    "BucketPath": {
+      "description": "Path in the bucket, without a leading slash.",
+      "examples": [
+        "dpo/pairs.jsonl"
+      ],
+      "pattern": "^[^/].*$",
+      "type": "string"
+    },
+    "BucketUpload": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "bucket",
+          "title": "Kind",
+          "type": "string"
+        },
+        "bucket": {
+          "$ref": "#/$defs/BucketName"
+        },
+        "path": {
+          "$ref": "#/$defs/BucketPath"
+        }
+      },
+      "required": [
+        "kind",
+        "bucket",
+        "path"
+      ],
+      "title": "BucketUpload",
+      "type": "object"
+    },
+    "ColumnName": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "DatasetFileFormat": {
+      "enum": [
+        "jsonl",
+        "parquet"
+      ],
+      "title": "DatasetFileFormat",
+      "type": "string"
+    },
+    "DatasetSource": {
+      "discriminator": {
+        "mapping": {
+          "bucket": "#/$defs/BucketDataset",
+          "hub": "#/$defs/HubDataset",
+          "local": "#/$defs/LocalDataset"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/HubDataset"
+        },
+        {
+          "$ref": "#/$defs/BucketDataset"
+        },
+        {
+          "$ref": "#/$defs/LocalDataset"
+        }
+      ]
+    },
+    "DpoLoss": {
+      "additionalProperties": false,
+      "properties": {
+        "beta": {
+          "default": 0.1,
+          "description": "Strength of the pull toward the base model. A higher value keeps the trained model nearer to it.",
+          "exclusiveMinimum": 0,
+          "title": "Beta",
+          "type": "number"
+        }
+      },
+      "title": "DpoLoss",
+      "type": "object"
+    },
+    "Evaluation": {
+      "additionalProperties": false,
+      "properties": {
+        "fraction": {
+          "description": "Fraction of the records that the training does not use and the evaluation does.",
+          "examples": [
+            0.05
+          ],
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Fraction",
+          "type": "number"
+        },
+        "every_steps": {
+          "description": "Number of optimizer steps between two evaluations.",
+          "examples": [
+            50
+          ],
+          "exclusiveMinimum": 0,
+          "title": "Every Steps",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fraction",
+        "every_steps"
+      ],
+      "title": "Evaluation",
+      "type": "object"
+    },
+    "HubDataset": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "hub",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/HubRepositoryName"
+        },
+        "config_name": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Configuration of the dataset. Without it, the dataset must have one configuration.",
+          "title": "Config Name"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Branch, tag or commit of the dataset repository. Without it, the default branch.",
+          "title": "Revision"
+        },
+        "split": {
+          "default": "train",
+          "description": "Split that holds the records.",
+          "minLength": 1,
+          "title": "Split",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name"
+      ],
+      "title": "HubDataset",
+      "type": "object"
+    },
+    "HubRepositoryName": {
+      "description": "Name of a repository on the Hugging Face Hub, with or without a namespace.",
+      "examples": [
+        "Qwen/Qwen3-8B"
+      ],
+      "pattern": "^[\\w.-]+(/[\\w.-]+)?$",
+      "type": "string"
+    },
+    "HubUpload": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "hub",
+          "title": "Kind",
+          "type": "string"
+        },
+        "repository": {
+          "$ref": "#/$defs/HubRepositoryName"
+        },
+        "private": {
+          "default": true,
+          "description": "Create the repository as private if it does not exist.",
+          "title": "Private",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "kind",
+        "repository"
+      ],
+      "title": "HubUpload",
+      "type": "object"
+    },
+    "LocalDataset": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "local",
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "description": "File on the instance. A relative path starts at the directory of the experiment file.",
+          "format": "path",
+          "title": "Path",
+          "type": "string"
+        },
+        "format": {
+          "$ref": "#/$defs/DatasetFileFormat"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "format"
+      ],
+      "title": "LocalDataset",
+      "type": "object"
+    },
+    "LoraAdapter": {
+      "additionalProperties": false,
+      "properties": {
+        "rank": {
+          "default": 16,
+          "description": "Rank of the LoRA matrices.",
+          "exclusiveMinimum": 0,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "alpha": {
+          "default": 32,
+          "description": "Scale of the LoRA update. The update has the weight alpha / rank.",
+          "exclusiveMinimum": 0,
+          "title": "Alpha",
+          "type": "number"
+        },
+        "dropout": {
+          "default": 0.05,
+          "description": "Dropout probability of the LoRA layers.",
+          "exclusiveMaximum": 1,
+          "minimum": 0,
+          "title": "Dropout",
+          "type": "number"
+        },
+        "target_modules": {
+          "anyOf": [
+            {
+              "const": "all-linear",
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          ],
+          "default": "all-linear",
+          "description": "Modules that get an adapter: all linear layers except the output layer, or a list of module names.",
+          "title": "Target Modules"
+        }
+      },
+      "title": "LoraAdapter",
+      "type": "object"
+    },
+    "Optimization": {
+      "additionalProperties": false,
+      "properties": {
+        "learning_rate": {
+          "description": "Initial learning rate of AdamW.",
+          "examples": [
+            5e-06
+          ],
+          "exclusiveMinimum": 0,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "epochs": {
+          "description": "Number of passes over the training records.",
+          "examples": [
+            1,
+            3
+          ],
+          "exclusiveMinimum": 0,
+          "title": "Epochs",
+          "type": "number"
+        },
+        "batch_size": {
+          "description": "Number of pairs in one forward pass on each GPU.",
+          "examples": [
+            4
+          ],
+          "exclusiveMinimum": 0,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "gradient_accumulation_steps": {
+          "default": 1,
+          "description": "Number of forward passes for one optimizer step.",
+          "exclusiveMinimum": 0,
+          "title": "Gradient Accumulation Steps",
+          "type": "integer"
+        },
+        "max_length": {
+          "default": 1024,
+          "description": "Maximum number of tokens of a prompt with its answer. Longer records lose their end.",
+          "exclusiveMinimum": 0,
+          "title": "Max Length",
+          "type": "integer"
+        },
+        "seed": {
+          "default": 0,
+          "description": "Seed for the record split, the record order and the adapter.",
+          "minimum": 0,
+          "title": "Seed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "learning_rate",
+        "epochs",
+        "batch_size"
+      ],
+      "title": "Optimization",
+      "type": "object"
+    },
+    "PairColumns": {
+      "additionalProperties": false,
+      "properties": {
+        "prompt": {
+          "$ref": "#/$defs/ColumnName",
+          "default": "prompt",
+          "description": "Column that holds the prompt."
+        },
+        "chosen": {
+          "$ref": "#/$defs/ColumnName",
+          "default": "chosen",
+          "description": "Column that holds the preferred answer."
+        },
+        "rejected": {
+          "$ref": "#/$defs/ColumnName",
+          "default": "rejected",
+          "description": "Column that holds the answer to move away from."
+        }
+      },
+      "title": "PairColumns",
+      "type": "object"
+    },
+    "TrainingOutput": {
+      "additionalProperties": false,
+      "properties": {
+        "directory": {
+          "description": "Directory on the instance for the adapter, the checkpoints and the metrics. Use the artifacts_directory of the job manifest, or a directory in it, to let `llm-lab jobs destroy` download the result.",
+          "pattern": "^/",
+          "title": "Directory",
+          "type": "string"
+        },
+        "upload": {
+          "anyOf": [
+            {
+              "discriminator": {
+                "mapping": {
+                  "bucket": "#/$defs/BucketUpload",
+                  "hub": "#/$defs/HubUpload"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/HubUpload"
+                },
+                {
+                  "$ref": "#/$defs/BucketUpload"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Place on the Hugging Face Hub that receives the directory after the training. Without it, the result stays on the instance.",
+          "title": "Upload"
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "title": "TrainingOutput",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "model": {
+      "$ref": "#/$defs/BaseModelSource"
+    },
+    "dataset": {
+      "$ref": "#/$defs/DatasetSource"
+    },
+    "columns": {
+      "$ref": "#/$defs/PairColumns"
+    },
+    "adapter": {
+      "$ref": "#/$defs/LoraAdapter"
+    },
+    "loss": {
+      "$ref": "#/$defs/DpoLoss"
+    },
+    "optimization": {
+      "$ref": "#/$defs/Optimization"
+    },
+    "evaluation": {
+      "$ref": "#/$defs/Evaluation"
+    },
+    "output": {
+      "$ref": "#/$defs/TrainingOutput"
+    }
+  },
+  "required": [
+    "model",
+    "dataset",
+    "optimization",
+    "evaluation",
+    "output"
+  ],
+  "title": "DpoExperiment",
+  "type": "object"
+}
