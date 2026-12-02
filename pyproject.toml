@@ -10,14 +10,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "pyyaml>=6.0.4",
-    "questionary>=2.1.1",
     "typer>=0.29.2",
-]
-
-[project.optional-dependencies]
-inference = [
-    "openai>=3.60.0",
-    "pregel-redux>=0.6.0",
 ]
 
 [project.scripts]
@@ -30,12 +23,8 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-name = "llm_lab"
 
-[tool.uv.sources]
-llm-lab-runtime = { workspace = true }
-
 [dependency-groups]
 dev = [
-    "llm-lab-runtime[inference]",
     "ast-grep-cli>=0.51.2",
     "basedpyright>=1.40.2",
     "pytest>=9.1.1,<9.2",
