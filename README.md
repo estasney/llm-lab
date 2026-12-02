@@ -81,6 +81,36 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 
 When `max_lifetime_seconds` ends, the instance stops vLLM, the job reports the exit code 124, and the instance destroys itself after `ttl_seconds_after_finished`. The limit starts when the command starts, so it does not include the time that Vast.ai needs to pull the image.
 
+## DPO training
+
+A DPO job trains a LoRA adapter on preference pairs with the `trl dpo` program of the base image. The job is a project of your own that holds an experiment file.
+
+An experiment file is a YAML file with these sections:
+
+- `model`: the base model on the Hugging Face Hub, its optional `revision` and its `quantization` (`none`, `8bit` or `4bit`).
+- `dataset`: the source of the records. Its `kind` is `hub` for a Hub dataset, `bucket` for a file in a Hub bucket, or `local` for a file in the project.
+- `columns`: optional names of the columns that hold the prompt, the chosen answer and the rejected answer.
+- `adapter`: optional LoRA settings.
+- `loss`: optional DPO settings.
+- `optimization`: the learning rate, the number of epochs, the batch size and the `precision` (`bf16`, `fp16` or `fp32`).
+- `evaluation`: the fraction of the records that the training holds out, and the number of steps between two evaluations.
+- `output`: the directory on the instance that receives the result.
+
+`schemas/dpo.schema.json` is the JSON schema of an experiment file, and `llm-lab dpo schema` prints it. To let your IDE validate an experiment file, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/dpo.schema.json` on its first line. After you change the experiment model, run `llm-lab dpo schema > schemas/dpo.schema.json`.
+
+To run an experiment:
+
+1. Add `llm-lab-runtime` to the dependencies of the project. Training needs no extra.
+2. Put the experiment file in the package of the project, so that the wheel includes it. A `local` dataset file must be in the package too.
+3. Add a module to the project that calls `llm_lab.runtime.training.dpo.trainer.run_experiment_file` with the path of the experiment file.
+4. Write a job manifest with a base image that holds `/opt/trl`, a command that runs the module, and an `artifacts_directory` that is the `output.directory` of the experiment. List `HF_TOKEN` in `secret_environment` if the model, the dataset or the bucket is not public.
+5. Run `llm-lab jobs submit <manifest>`.
+6. Run `llm-lab jobs destroy <name>` to download the result. `llm-lab jobs status <name>` destroys the instance of a finished job without a download, so do not run it before the download.
+
+The output directory holds the adapter, the two pair splits in `pairs`, and one checkpoint for each epoch. The file `trainer_state.json` of a checkpoint holds the training losses and the evaluation losses.
+
+The experiment field `output.upload` has no effect yet.
+
 ## Setup
 
 1. Install the tool with `uv tool install llm-lab-runtime`, or run `uv sync` in a clone of this repository.
