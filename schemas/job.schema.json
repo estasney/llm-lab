@@ -36,20 +36,6 @@
       "title": "Command",
       "type": "array"
     },
-    "project": {
-      "anyOf": [
-        {
-          "format": "path",
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Directory of the Python project that holds the code of the job. A relative path starts at the directory of the manifest file. llm-lab builds a wheel of the project, copies it to the instance, and runs the command there with `uv run`. Without it, the command runs as written and the image must hold all code.",
-      "title": "Project"
-    },
     "environment": {
       "additionalProperties": {
         "type": "string"

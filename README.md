@@ -9,7 +9,7 @@ The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, 
 - The command-line tool `llm-lab` runs on your machine.
 - The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`.
 
-The code of a job is not part of this repository. A job is a Python project of your own, in a directory or a repository of your own.
+The code of a job is not part of this repository. A job gets its code by itself. See [Code of a job](#code-of-a-job).
 
 ## Job manifest
 
@@ -18,36 +18,22 @@ A job manifest is a YAML file with these fields:
 - `name`: the job name.
 - `image`: the Docker image.
 - `command`: the command and its arguments.
-- `project`: optional directory of the Python project that holds the code of the job. A relative path starts at the directory of the manifest file.
 - `environment` and `secret_environment`: optional environment variables and names of secrets.
 - `disk_gb` and `ttl_seconds_after_finished`: the disk size, and the time that the instance stays after the command ends.
 - `artifacts_directory`: optional directory on the instance that `llm-lab jobs status`, `llm-lab jobs sync` and `llm-lab jobs destroy` download before they destroy the instance.
 - `max_lifetime_seconds`: optional time limit for the command. When the limit ends, the instance stops the command, and the job reports the exit code 124.
 
-Without `project`, the command runs as written and the image must hold all code.
-
 The manifest does not select the machine. You give a Vast.ai offer ID to `llm-lab jobs submit`. An offer ID is valid only for a short time, so it is not a field of the manifest.
 
 `schemas/job.schema.json` is the JSON schema of a manifest. To let your IDE validate a manifest, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/job.schema.json` on the first line of the manifest, or write the schema to a local file with `llm-lab jobs schema`. After you change the manifest model, run `llm-lab jobs schema > schemas/job.schema.json`. A test fails when the file is out of date.
 
-## Jobs with a project
+## Code of a job
 
-Keep the manifest in the project of the job. If the job uses `llm_lab.runtime.inference`, add `llm-lab-runtime[inference]` to the dependencies of the project.
+llm-lab does not copy code to the instance. The instance runs the command of the manifest as written. The image must hold the code of the job, or the command must download it.
 
-When the manifest has a `project`, `llm-lab jobs submit` does these steps:
+The llm-lab images hold `uv`, so the command can download and run code with uv, for example `uv run --no-project --with <wheel or URL> -- <command>`. uv installs the package and its dependencies before the command starts. If the job uses `llm_lab.runtime.inference`, the package must depend on `llm-lab-runtime[inference]`.
 
-1. It builds a wheel of the project with `uv build` into `.llm-lab/builds/<job name>`.
-2. It rents the instance and waits until the instance accepts SSH connections.
-3. It copies the wheel with rsync to `/workspace/code` on the instance.
-4. The instance runs `uv run --no-project --with <wheel> -- <command>`. uv installs the wheel and its dependencies before the command starts, so the command can be a script of the project or a `python -m` call.
-
-A change to the code of a job needs no new image. The job record stores the SHA-256 digest of the wheel as `code_digest`.
-
-The wheel holds only the files that the build backend of the project includes. The instance resolves the dependencies from the metadata of the wheel, so it does not use the lock file of the project. Give exact versions in the dependencies of the project if a job must use them.
-
-If the wheel does not reach the instance in `LLM_LAB_JOB_CODE_TIMEOUT_SECONDS` (default 900), `jobs submit` destroys the instance and records the job as aborted. If your machine stops during the wait, the instance reports the exit code 124 after the same time and destroys itself after `ttl_seconds_after_finished`.
-
-Your machine needs `uv`, `ssh` and `rsync`.
+A change to the code of a job then needs no new image.
 
 ## Finding an offer
 
@@ -86,6 +72,8 @@ Each job gets a throwaway SSH key pair and a throwaway host key when you submit 
 
 - `llm-lab jobs ssh <name>` opens a shell on the instance of a running job.
 - `llm-lab jobs destroy <name>` first downloads the artifacts directory of the job with rsync to `.llm-lab/downloads/<name>`, then destroys the instance. If the download fails, the instance keeps running. Add `--no-download` to destroy the instance at once.
+
+Your machine needs `ssh` for `llm-lab jobs ssh` and `llm-lab jobs forward`, and `rsync` for the download of the artifacts directory.
 
 ## Remote vLLM server
 

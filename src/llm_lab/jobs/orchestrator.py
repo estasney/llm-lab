@@ -1,6 +1,6 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol, assert_never
 
@@ -9,14 +9,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from llm_lab.errors import CommandError
-from llm_lab.jobs.access import CodeDelivery, InstanceAccess, SshEndpoint
+from llm_lab.jobs.access import InstanceAccess, SshEndpoint
 from llm_lab.jobs.protocol import (
     Aborted,
     Active,
     Completed,
     Failed,
     Halted,
-    JobCode,
     JobRecord,
     JobSpec,
     Pending,
@@ -57,14 +56,6 @@ class ArtifactDownloader(Protocol):
     def download(self, job_name: str, endpoint: SshEndpoint, remote_directory: str) -> Path: ...
 
 
-class JobCodeSource(Protocol):
-    def build(self, job_name: str, project: Path) -> JobCode: ...
-
-
-class CodeUploader(Protocol):
-    def upload(self, job_name: str, endpoint: SshEndpoint, code: JobCode) -> CodeDelivery: ...
-
-
 @dataclass(frozen=True)
 class Abandonment:
     record: JobRecord
@@ -79,22 +70,16 @@ class JobOrchestrator:
         session: Session,
         secret_source: SecretSource,
         access_keys: AccessKeyStore,
-        code_source: JobCodeSource,
-        uploader: CodeUploader,
         downloader: ArtifactDownloader,
         read_clock: Callable[[], datetime],
-        sleep: Callable[[float], None],
     ) -> None:
         self.settings = settings
         self.provider = provider
         self.access_keys = access_keys
-        self.code_source = code_source
-        self.uploader = uploader
         self.downloader = downloader
         self.secret_source = secret_source
         self.session = session
         self.read_clock = read_clock
-        self.sleep = sleep
 
     def submit(self, spec: JobSpec, offer_id: int) -> JobRecord:
         previous = self.read_latest(spec.name)
@@ -107,15 +92,8 @@ class JobOrchestrator:
                 case _:
                     assert_never(previous.status)
         secrets = {name: self.secret_source.read(name) for name in spec.secret_environment}
-        match spec.project:
-            case None:
-                code = None
-            case Path() as project:
-                code = self.code_source.build(spec.name, project)
-            case _:
-                assert_never(spec.project)
         pending = Pending(submitted_at=self.read_clock())
-        submitted = JobRecord(spec=spec, status=pending, code_digest=None if code is None else code.digest)
+        submitted = JobRecord(spec=spec, status=pending)
         self.record_transition(submitted)
         access = self.access_keys.create(spec.name)
         rented: list[int] = []
@@ -130,56 +108,13 @@ class JobOrchestrator:
                 self.destroy_instances(spec.name, rented)
                 self.access_keys.remove(spec.name)
         match status:
-            case Running() as running:
-                match code:
-                    case None:
-                        return record
-                    case JobCode():
-                        return self.deliver_code(record, running, code)
-                    case _:
-                        assert_never(code)
+            case Running():
+                return record
             case Aborted():
                 self.access_keys.remove(spec.name)
                 return record
             case _:
                 assert_never(status)
-
-    def deliver_code(self, record: JobRecord, running: Running, code: JobCode) -> JobRecord:
-        delivered = False
-        try:
-            delivered = self.upload_code(record.spec.name, running.instance_id, code)
-        finally:
-            if not delivered:
-                record = self.finish(
-                    record,
-                    [running.instance_id],
-                    Aborted(
-                        submitted_at=running.submitted_at,
-                        finished_at=self.read_clock(),
-                        reason=f"the wheel did not reach instance {running.instance_id}",
-                    ),
-                )
-        return record
-
-    def upload_code(self, job_name: str, instance_id: int, code: JobCode) -> bool:
-        deadline = self.read_clock() + timedelta(seconds=self.settings.job_code_timeout_seconds)
-        while True:
-            match self.provider.find_ssh_endpoint(instance_id):
-                case SshEndpoint() as endpoint:
-                    delivery = self.uploader.upload(job_name, endpoint, code)
-                case None:
-                    delivery = CodeDelivery.unreachable
-                case _ as endpoint:
-                    assert_never(endpoint)
-            match delivery:
-                case CodeDelivery.delivered:
-                    return True
-                case CodeDelivery.unreachable:
-                    if self.read_clock() >= deadline:
-                        return False
-                    self.sleep(self.settings.job_code_poll_seconds)
-                case _:
-                    assert_never(delivery)
 
     def sync(self, name: str) -> JobRecord:
         record = self.read(name)

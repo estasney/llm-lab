@@ -81,23 +81,6 @@ class Settings(BaseSettings):
         description="Directory where `llm-lab jobs destroy` puts the files that it downloads from each job.",
         examples=[".llm-lab/downloads"],
     )
-    job_builds_dir: Path = Field(
-        default=Path(".llm-lab/builds"),
-        description="Directory where `llm-lab jobs submit` puts the wheel that it builds for each job.",
-        examples=[".llm-lab/builds"],
-    )
-    job_code_directory: str = Field(
-        default="/workspace/code",
-        pattern=r"^/",
-        description="Directory on the instance that receives the wheel of a job.",
-        examples=["/workspace/code"],
-    )
-    job_code_timeout_seconds: PositiveInt = Field(
-        default=900,
-        description="Time limit in seconds for the wheel of a job to reach its instance. After it, `llm-lab jobs "
-        "submit` destroys the instance, and an instance that still waits reports the exit code 124.",
-        examples=[900],
-    )
     job_stop_timeout_seconds: PositiveInt = Field(
         default=60,
         description="Time in seconds that the command of a job gets to stop after its max_lifetime_seconds ends, "
@@ -114,11 +97,6 @@ class Settings(BaseSettings):
         default=8000,
         description="Port on this machine that `llm-lab jobs forward` listens on when the command has no --local-port.",
         examples=[8000],
-    )
-    job_code_poll_seconds: PositiveFloat = Field(
-        default=10,
-        description="Delay in seconds between two attempts to upload the wheel of a job to its instance.",
-        examples=[10, 2.5],
     )
 
     @classmethod

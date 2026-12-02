@@ -7,9 +7,8 @@ import httpx
 
 from llm_lab.cli.db.deps import DatabaseSessionDep
 from llm_lab.dependencies import Depends
-from llm_lab.jobs.access import JobAccessStore, RsyncDownloader, RsyncUploader
-from llm_lab.jobs.code import WheelBuilder
-from llm_lab.jobs.orchestrator import ArtifactDownloader, CodeUploader, InstanceProvider, JobOrchestrator
+from llm_lab.jobs.access import JobAccessStore, RsyncDownloader
+from llm_lab.jobs.orchestrator import ArtifactDownloader, InstanceProvider, JobOrchestrator
 from llm_lab.jobs.vast import VastInstanceProvider
 from llm_lab.secrets import SettingsSecretSource
 from llm_lab.settings import SettingsDep
@@ -44,19 +43,11 @@ def get_artifact_downloader(settings: SettingsDep, access: JobAccessStoreDep) ->
 type ArtifactDownloaderDep = Annotated[ArtifactDownloader, Depends(get_artifact_downloader)]
 
 
-def get_code_uploader(settings: SettingsDep, access: JobAccessStoreDep) -> CodeUploader:
-    return RsyncUploader(settings, access)
-
-
-type CodeUploaderDep = Annotated[CodeUploader, Depends(get_code_uploader)]
-
-
 def get_job_orchestrator(
     settings: SettingsDep,
     provider: InstanceProviderDep,
     session: DatabaseSessionDep,
     access: JobAccessStoreDep,
-    uploader: CodeUploaderDep,
     downloader: ArtifactDownloaderDep,
 ) -> JobOrchestrator:
     return JobOrchestrator(
@@ -65,11 +56,8 @@ def get_job_orchestrator(
         session,
         SettingsSecretSource(settings),
         access,
-        WheelBuilder(settings),
-        uploader,
         downloader,
         lambda: datetime.now(UTC),
-        time.sleep,
     )
 
 

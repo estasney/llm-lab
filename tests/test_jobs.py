@@ -11,7 +11,6 @@ from typing import assert_never
 import httpx
 import keyring
 import pytest
-import yaml
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
@@ -23,17 +22,14 @@ from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from llm_lab.cli import app
-from llm_lab.cli.jobs import load_job_spec
 from llm_lab.cli.jobs.deps import get_artifact_downloader, get_http_client
 from llm_lab.database import build_migration_config
 from llm_lab.errors import CommandError
-from llm_lab.jobs.access import CodeDelivery, JobAccessStore, RsyncDownloader, RsyncUploader, SshEndpoint
-from llm_lab.jobs.code import WheelBuilder
+from llm_lab.jobs.access import JobAccessStore, RsyncDownloader, SshEndpoint
 from llm_lab.jobs.orchestrator import JobOrchestrator
 from llm_lab.jobs.protocol import (
     Aborted,
     Failed,
-    JobCode,
     JobRecord,
     JobSpec,
     Running,
@@ -153,31 +149,6 @@ class FakeDownloader:
 
 
 @dataclass
-class FakeCodeSource:
-    code: JobCode = field(
-        default_factory=lambda: JobCode(wheel=Path("/builds/train/train_job-0.1.0-py3-none-any.whl"), digest="0a1b")
-    )
-    builds: list[tuple[str, Path]] = field(default_factory=list)
-
-    def build(self, job_name: str, project: Path) -> JobCode:
-        self.builds.append((job_name, project))
-        return self.code
-
-
-@dataclass
-class FakeUploader:
-    deliveries: Iterator[CodeDelivery] = field(default_factory=lambda: iter([CodeDelivery.delivered]))
-    uploads: list[tuple[str, SshEndpoint, JobCode]] = field(default_factory=list)
-    failure: CommandError | None = None
-
-    def upload(self, job_name: str, endpoint: SshEndpoint, code: JobCode) -> CodeDelivery:
-        if self.failure is not None:
-            raise self.failure
-        self.uploads.append((job_name, endpoint, code))
-        return next(self.deliveries, CodeDelivery.unreachable)
-
-
-@dataclass
 class Workbench:
     vast: FakeVast
     engine: Engine
@@ -185,7 +156,6 @@ class Workbench:
     orchestrator: JobOrchestrator
     sleeps: list[float]
     access: JobAccessStore
-    uploader: FakeUploader
     downloader: FakeDownloader
 
 
@@ -202,7 +172,6 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
     monkeypatch.setenv("LLM_LAB_JOB_DOWNLOADS_DIR", str(tmp_path / "downloads"))
     settings = Settings()
     access = JobAccessStore(settings)
-    uploader = FakeUploader()
     downloader = FakeDownloader(settings.job_downloads_dir)
     engine = settings.database_engine
     command.upgrade(build_migration_config(engine), "head")
@@ -222,15 +191,11 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
             session,
             SettingsSecretSource(settings),
             access,
-            FakeCodeSource(),
-            uploader,
             downloader,
             SteppingClock().read,
-            sleeps.append,
         ),
         sleeps,
         access,
-        uploader,
         downloader,
     )
     session.close()
@@ -393,7 +358,7 @@ def test_cli_upgrade_reports_whether_it_applied_a_migration(
     first = CliRunner().invoke(app, ["db", "upgrade"], catch_exceptions=False)
     second = CliRunner().invoke(app, ["db", "upgrade"], catch_exceptions=False)
 
-    assert first.output == "Migrated to 96f74051d46e.\n"
+    assert first.output == "Migrated to d5a6e3988e64.\n"
     assert second.output == "Already current.\n"
 
 
@@ -434,6 +399,42 @@ def test_upgrade_deletes_the_placement_from_stored_job_specs(tmp_path: Path) -> 
         )
     engine.dispose()
     assert record.spec == build_spec()
+
+
+def test_upgrade_deletes_the_project_and_the_code_digest_from_stored_job_records(tmp_path: Path) -> None:
+    """
+    Arrange: a database at the revision before the deletion of the project, with a stored record whose job spec has a
+        project and whose record has a code digest, and a stored record whose project and code digest are null.
+    Act: upgrade the database to the head revision.
+    Assert: each stored record loads as a job record, and its spec is the spec without the project.
+    """
+    engine = Settings(job_database_path=tmp_path / "old.sqlite3").database_engine
+    config = build_migration_config(engine)
+    command.upgrade(config, "96f74051d46e")
+    status = {"condition": "pending", "submitted_at": "2026-01-01T00:00:00Z"}
+    stored = [
+        {
+            "spec": build_spec().model_dump(mode="json") | {"project": "/work/train-job"},
+            "status": status,
+            "code_digest": "0a1b",
+        },
+        {"spec": build_spec().model_dump(mode="json") | {"project": None}, "status": status, "code_digest": None},
+    ]
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO job_transitions (name, condition, record) VALUES ('train', 'pending', :record)"),
+            [{"record": json.dumps(record)} for record in stored],
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        records = [
+            JobRecord.model_validate_json(record)
+            for record in connection.execute(text("SELECT record FROM job_transitions")).scalars()
+        ]
+    engine.dispose()
+    assert [record.spec for record in records] == [build_spec(), build_spec()]
 
 
 def test_sync_leaves_a_job_running_while_its_command_has_not_reported_an_exit_code(workbench: Workbench) -> None:
@@ -750,6 +751,7 @@ def test_unknown_job_name_is_rejected(workbench: Workbench) -> None:
         {"environment": {"HF_TOKEN": "plain"}},
         {"secret_environment": ["WANDB_API_KEY"]},
         {"placement": {"kind": "offer", "offer_id": 11}},
+        {"project": "/work/train-job"},
     ],
 )
 def test_invalid_manifest_is_rejected(change: dict[str, object]) -> None:
@@ -1136,205 +1138,6 @@ def test_rsync_downloader_copies_the_remote_directory_through_the_job_ssh_comman
         f"{tmp_path / 'downloads' / 'train'}/",
     ]
     assert recorded.read_text().splitlines() == expected
-
-
-def build_spec_with_project() -> JobSpec:
-    return build_spec().model_copy(update={"project": Path("/work/train-job")})
-
-
-def test_submit_uploads_the_wheel_of_the_project_and_the_instance_runs_the_command_after_the_wheel_arrives(
-    workbench: Workbench,
-) -> None:
-    """
-    Arrange: a job spec that names a project, and an uploader that reports the instance as not reachable
-        one time and then delivers the wheel.
-    Act: submit the job.
-    Assert: the job is running, the record and each stored transition have the digest of the wheel, the uploader
-        received the wheel two times at the public SSH endpoint of the instance with one delay between the attempts,
-        and the script of the instance makes the code directory, waits for a wheel in it with a time limit, and
-        runs the command with uv and the wheel.
-    """
-    workbench.uploader.deliveries = iter([CodeDelivery.unreachable, CodeDelivery.delivered])
-
-    record = workbench.orchestrator.submit(build_spec_with_project(), 11)
-
-    code = FakeCodeSource().code
-    endpoint = SshEndpoint("203.0.113.5", 41022)
-    assert isinstance(record.status, Running)
-    assert record.code_digest == "0a1b"
-    assert workbench.orchestrator.read("train") == record
-    assert workbench.uploader.uploads == [("train", endpoint, code), ("train", endpoint, code)]
-    assert workbench.sleeps == [10]
-    rent = next(request for request in workbench.vast.requests if request.url.path.startswith("/api/v0/asks/"))
-    script = json.loads(rent.content)["args"][2]
-    expected = (
-        "mkdir -p /workspace/code "
-        "&& timeout 900 sh -c 'until ls /workspace/code/*.whl >/dev/null 2>&1; do sleep 1; done' "
-        "&& uv run --no-project --with /workspace/code/*.whl -- python train.py --note 'two words'\n"
-    )
-    assert expected in script, f"Expected the script to contain {expected!r}, got {script!r}."
-
-
-def test_submit_destroys_the_instance_and_records_the_job_as_aborted_when_the_wheel_does_not_arrive_in_time(
-    workbench: Workbench,
-) -> None:
-    """
-    Arrange: a job spec that names a project, and an uploader that always reports the instance as not
-        reachable.
-    Act: submit the job.
-    Assert: the job is aborted with a reason that names the wheel, the stored record is the same, the instance is
-        destroyed, the SSH keys of the job are removed, and the database has the pending, the running and the
-        aborted transitions.
-    """
-    workbench.uploader.deliveries = iter([])
-
-    record = workbench.orchestrator.submit(build_spec_with_project(), 11)
-
-    assert isinstance(record.status, Aborted)
-    assert "wheel" in record.status.reason
-    assert workbench.orchestrator.read("train") == record
-    assert workbench.vast.live_instances == {}
-    assert not (workbench.access.directory / "train").exists(), "Expected the throwaway keys to be removed."
-    assert read_conditions(workbench.engine, "train") == ["pending", "running", "aborted"]
-
-
-def test_submit_destroys_the_instance_when_the_upload_of_the_code_raises_an_error(workbench: Workbench) -> None:
-    """
-    Arrange: a job spec that names a project, and an uploader that raises an error.
-    Act: submit the job.
-    Assert: the submission raises the error of the uploader, the instance is destroyed, and the stored job is aborted.
-    """
-    workbench.uploader.failure = CommandError("rsync exited with status 23")
-
-    with pytest.raises(CommandError, match="status 23"):
-        workbench.orchestrator.submit(build_spec_with_project(), 11)
-
-    assert workbench.vast.live_instances == {}
-    assert isinstance(workbench.orchestrator.read("train").status, Aborted)
-
-
-def test_submit_waits_for_the_code_upload_while_the_instance_has_no_public_ssh_port(workbench: Workbench) -> None:
-    """
-    Arrange: a job spec that names a project, and an instance that reports no ports.
-    Act: submit the job.
-    Assert: the uploader received no request, and the job is aborted after the time limit for the code.
-    """
-    workbench.vast.ports = {}
-
-    record = workbench.orchestrator.submit(build_spec_with_project(), 11)
-
-    assert workbench.uploader.uploads == []
-    assert isinstance(record.status, Aborted)
-
-
-def write_project(root: Path) -> None:
-    files = {
-        "pyproject.toml": (
-            '[project]\nname = "train-job"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n\n'
-            '[build-system]\nrequires = ["uv_build>=0.13.9,<0.14.0"]\nbuild-backend = "uv_build"\n'
-        ),
-        "src/train_job/__init__.py": "print('train')\n",
-    }
-    for name, content in files.items():
-        (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(content)
-
-
-def test_wheel_builder_builds_one_wheel_of_the_project_for_each_job(tmp_path: Path) -> None:
-    """
-    Arrange: a Python project, and a builds directory.
-    Act: build the wheel for a job two times, with a change to a source file of the project between the builds.
-    Assert: each build gives the one wheel in the directory of the job, and the digest is different after the change.
-    """
-    write_project(tmp_path / "project")
-    builder = WheelBuilder(Settings(job_builds_dir=tmp_path / "builds"))
-
-    code = builder.build("train", tmp_path / "project")
-    (tmp_path / "project/src/train_job/__init__.py").write_text("print('changed')\n")
-    changed = builder.build("train", tmp_path / "project")
-
-    expected = tmp_path / "builds/train/train_job-0.1.0-py3-none-any.whl"
-    assert (code.wheel, changed.wheel) == (expected, expected)
-    assert list((tmp_path / "builds/train").glob("*.whl")) == [expected]
-    assert changed.digest != code.digest, "Expected the digest to follow the contents of the project."
-
-
-def test_wheel_builder_rejects_a_directory_that_is_not_a_project(tmp_path: Path) -> None:
-    """
-    Arrange: an empty directory.
-    Act: build the wheel of the directory.
-    Assert: the build raises an error that names the directory.
-    """
-    (tmp_path / "empty").mkdir()
-
-    with pytest.raises(CommandError, match=rf"could not build a wheel of the project {tmp_path / 'empty'}"):
-        WheelBuilder(Settings(job_builds_dir=tmp_path / "builds")).build("train", tmp_path / "empty")
-
-
-def test_manifest_project_path_starts_at_the_directory_of_the_manifest(tmp_path: Path) -> None:
-    """
-    Arrange: a manifest file in a directory, with a relative project path.
-    Act: load the job spec from the manifest.
-    Assert: the project path of the spec is the relative path under the directory of the manifest.
-    """
-    manifest = tmp_path / "deploy" / "train.yaml"
-    manifest.parent.mkdir()
-    manifest.write_text(yaml.safe_dump({**build_spec().model_dump(mode="json"), "project": "../train-job"}))
-
-    assert load_job_spec(manifest).project == tmp_path / "deploy" / "../train-job"
-
-
-@pytest.mark.parametrize(
-    ("rsync_status", "expected"),
-    [
-        (0, CodeDelivery.delivered),
-        (255, CodeDelivery.unreachable),
-        (23, "rsync exited with status 23"),
-    ],
-)
-def test_rsync_uploader_copies_the_wheel_to_the_code_directory(
-    tmp_path: Path,
-    workbench: Workbench,
-    monkeypatch: pytest.MonkeyPatch,
-    rsync_status: int,
-    expected: CodeDelivery | str,
-) -> None:
-    """
-    Arrange: a fake rsync program on the PATH that records its arguments and exits with the given status, and the
-        SSH keys of a job.
-    Act: upload the wheel of the job with the rsync uploader.
-    Assert: the upload reports delivered for status 0, reports unreachable for status 255, and raises an error that
-        names any other status. rsync received the SSH command of the job with batch mode and a connection time
-        limit, the wheel, and the code directory of the instance.
-    """
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    (tools / "rsync").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp_path}/rsync-arguments\nexit {rsync_status}\n')
-    (tools / "rsync").chmod(0o755)
-    monkeypatch.setenv("PATH", str(tools))
-    workbench.access.create("train")
-    uploader = RsyncUploader(Settings(), workbench.access)
-    endpoint = SshEndpoint("203.0.113.5", 41022)
-    code = FakeCodeSource().code
-
-    match expected:
-        case CodeDelivery():
-            assert uploader.upload("train", endpoint, code) == expected
-        case str():
-            with pytest.raises(CommandError, match=expected):
-                uploader.upload("train", endpoint, code)
-        case _:
-            assert_never(expected)
-
-    *ssh, host = workbench.access.build_ssh_command("train", endpoint)
-    ssh += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-    assert (tmp_path / "rsync-arguments").read_text().splitlines() == [
-        "--times",
-        "--rsh",
-        shlex.join(ssh),
-        str(code.wheel),
-        f"{host}:/workspace/code/",
-    ]
 
 
 def test_committed_manifest_schema_matches_the_schema_command() -> None:

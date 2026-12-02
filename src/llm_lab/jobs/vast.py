@@ -3,7 +3,6 @@ import json
 import re
 import shlex
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
 from typing import assert_never
 
 import httpx
@@ -59,21 +58,7 @@ def label_job(job_name: str) -> str:
 
 
 def build_job_command(spec: JobSpec, settings: Settings) -> str:
-    match spec.project:
-        case None:
-            command = shlex.join(spec.command)
-        case Path():
-            directory = shlex.quote(settings.job_code_directory.rstrip("/"))
-            wait = f"until ls {directory}/*.whl >/dev/null 2>&1; do sleep 1; done"
-            command = " && ".join(
-                [
-                    f"mkdir -p {directory}",
-                    f"timeout {settings.job_code_timeout_seconds} sh -c {shlex.quote(wait)}",
-                    f"uv run --no-project --with {directory}/*.whl -- {shlex.join(spec.command)}",
-                ]
-            )
-        case _:
-            assert_never(spec.project)
+    command = shlex.join(spec.command)
     match spec.max_lifetime_seconds:
         case None:
             return command
