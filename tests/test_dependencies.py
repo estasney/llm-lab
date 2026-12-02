@@ -34,7 +34,6 @@ def provide_from_config(config: int) -> int:
 
 
 type NumberDep = Annotated[int, Depends(return_value)]
-type UnsetNumberDep = Annotated[int, Depends(provide_unset_number)]
 
 
 def build_echo_app(provider: Callable[..., object]) -> DependentTyper:
