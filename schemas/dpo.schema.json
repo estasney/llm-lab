@@ -299,7 +299,7 @@
           "description": "Scale of the LoRA update. The update has the weight alpha / rank.",
           "exclusiveMinimum": 0,
           "title": "Alpha",
-          "type": "number"
+          "type": "integer"
         },
         "dropout": {
           "default": 0.05,
@@ -376,6 +376,11 @@
           "title": "Max Length",
           "type": "integer"
         },
+        "precision": {
+          "$ref": "#/$defs/Precision",
+          "default": "bf16",
+          "description": "Number format of the forward pass. bf16 needs a GPU with the CUDA compute capability 8.0 or higher. fp16 is for older GPUs. fp32 also runs without a GPU."
+        },
         "seed": {
           "default": 0,
           "description": "Seed for the record split, the record order and the adapter.",
@@ -413,6 +418,15 @@
       },
       "title": "PairColumns",
       "type": "object"
+    },
+    "Precision": {
+      "enum": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "title": "Precision",
+      "type": "string"
     },
     "TrainingOutput": {
       "additionalProperties": false,

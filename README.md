@@ -7,7 +7,7 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`:
 
 - The command-line tool `llm-lab` runs on your machine.
-- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`. `llm_lab.runtime.training` holds the DPO experiment file and the code that loads its preference pairs, and it needs no extra.
+- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`. `llm_lab.runtime.training` holds DPO training of a LoRA adapter from an experiment file. The trainer needs the extra `training`, and the experiment file and the dataset loading need no extra.
 
 The code of a job is not part of this repository. A job is a Python project of your own, in a directory or a repository of your own.
 

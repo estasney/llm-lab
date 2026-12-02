@@ -25,6 +25,11 @@ inference = [
     "openai>=3.60.0",
     "pregel-redux>=0.6.0",
 ]
+training = [
+    "peft>=0.22.0",
+    "torch>=2.9.0",
+    "trl>=1.19.0",
+]
 
 [project.scripts]
 llm-lab = "llm_lab.cli:app"
@@ -38,10 +43,16 @@ module-name = "llm_lab"
 
 [tool.uv.sources]
 llm-lab-runtime = { workspace = true }
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [dependency-groups]
 dev = [
-    "llm-lab-runtime[inference]",
+    "llm-lab-runtime[inference,training]",
     "ast-grep-cli>=0.51.2",
     "basedpyright>=1.40.2",
     "pytest>=9.1.1,<9.2",

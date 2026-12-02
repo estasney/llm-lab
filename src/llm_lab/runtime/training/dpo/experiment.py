@@ -1,3 +1,4 @@
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, assert_never
 
@@ -32,7 +33,7 @@ class LoraAdapter(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     rank: PositiveInt = Field(default=16, description="Rank of the LoRA matrices.")
-    alpha: PositiveFloat = Field(
+    alpha: PositiveInt = Field(
         default=32, description="Scale of the LoRA update. The update has the weight alpha / rank."
     )
     dropout: Annotated[float, Field(ge=0, lt=1)] = Field(
@@ -53,6 +54,12 @@ class DpoLoss(BaseModel):
     )
 
 
+class Precision(StrEnum):
+    bf16 = "bf16"
+    fp16 = "fp16"
+    fp32 = "fp32"
+
+
 class Optimization(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -64,6 +71,11 @@ class Optimization(BaseModel):
     )
     max_length: PositiveInt = Field(
         default=1024, description="Maximum number of tokens of a prompt with its answer. Longer records lose their end."
+    )
+    precision: Precision = Field(
+        default=Precision.bf16,
+        description="Number format of the forward pass. bf16 needs a GPU with the CUDA compute capability 8.0 or "
+        "higher. fp16 is for older GPUs. fp32 also runs without a GPU.",
     )
     seed: NonNegativeInt = Field(default=0, description="Seed for the record split, the record order and the adapter.")
 
