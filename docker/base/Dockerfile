@@ -3,6 +3,9 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80
 ARG PYTHON_VERSION=3.12
 ARG VLLM_VERSION=0.33.0
 ARG TORCH_BACKEND=cu130
+ARG TRL_VERSION=1.19.0
+ARG PEFT_VERSION=0.22.0
+ARG BITSANDBYTES_VERSION=0.50.2
 
 FROM ${UV_IMAGE} AS uv
 
@@ -11,6 +14,9 @@ FROM ${CUDA_IMAGE}
 ARG PYTHON_VERSION
 ARG VLLM_VERSION
 ARG TORCH_BACKEND
+ARG TRL_VERSION
+ARG PEFT_VERSION
+ARG BITSANDBYTES_VERSION
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -37,6 +43,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
  && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" "vllm==${VLLM_VERSION}"
 
 RUN /opt/vllm/bin/flashinfer download-kernels
+
+# Only trl is on the PATH, because the two environments hold programs with the same names.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv venv /opt/trl \
+ && uv pip install --python /opt/trl --torch-backend "${TORCH_BACKEND}" \
+    "trl==${TRL_VERSION}" "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}" \
+ && ln -s /opt/trl/bin/trl /usr/local/bin/trl
 
 COPY --chmod=755 docker/base/entrypoint.sh /usr/local/bin/llm-lab-entrypoint
 

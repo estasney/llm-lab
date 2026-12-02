@@ -20,6 +20,11 @@
           "default": null,
           "description": "Branch, tag or commit of the model repository. Without it, the default branch.",
           "title": "Revision"
+        },
+        "quantization": {
+          "$ref": "#/$defs/Quantization",
+          "default": "none",
+          "description": "Number of bits of the base model weights in GPU memory. 4bit is QLoRA: NF4 weights with nested quantization. The adapter weights are not quantized."
         }
       },
       "required": [
@@ -299,7 +304,7 @@
           "description": "Scale of the LoRA update. The update has the weight alpha / rank.",
           "exclusiveMinimum": 0,
           "title": "Alpha",
-          "type": "number"
+          "type": "integer"
         },
         "dropout": {
           "default": 0.05,
@@ -376,6 +381,11 @@
           "title": "Max Length",
           "type": "integer"
         },
+        "precision": {
+          "$ref": "#/$defs/Precision",
+          "default": "bf16",
+          "description": "Number format of the loaded model weights and of the forward pass. bf16 needs a GPU with the CUDA compute capability 8.0 or higher. fp16 is for older GPUs. fp32 also runs without a GPU."
+        },
         "seed": {
           "default": 0,
           "description": "Seed for the record split, the record order and the adapter.",
@@ -413,6 +423,24 @@
       },
       "title": "PairColumns",
       "type": "object"
+    },
+    "Precision": {
+      "enum": [
+        "bf16",
+        "fp16",
+        "fp32"
+      ],
+      "title": "Precision",
+      "type": "string"
+    },
+    "Quantization": {
+      "enum": [
+        "none",
+        "8bit",
+        "4bit"
+      ],
+      "title": "Quantization",
+      "type": "string"
     },
     "TrainingOutput": {
       "additionalProperties": false,
