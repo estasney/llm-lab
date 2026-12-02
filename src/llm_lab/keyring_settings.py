@@ -1,16 +1,10 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
 
 import keyring
 from keyring.errors import NoKeyringError
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
-
-
-class SecretName(StrEnum):
-    hf_token = "HF_TOKEN"
-    vast_api_key = "VAST_API_KEY"
 
 
 @dataclass(frozen=True)
@@ -29,9 +23,9 @@ def read_keyring_entry(field: FieldInfo, field_name: str) -> KeyringEntry | None
             raise TypeError(f"field {field_name!r} has more than one KeyringEntry annotation")
 
 
-def read_keyring_password(entry: KeyringEntry) -> str | None:
+def read_keyring_password(service: str, username: str) -> str | None:
     try:
-        return keyring.get_password(entry.service, entry.username)
+        return keyring.get_password(service, username)
     except NoKeyringError:
         return None
 

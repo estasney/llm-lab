@@ -2,12 +2,58 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
-
-from llm_lab.keyring_settings import SecretName
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveFloat, Tag, model_validator
 
 type JobName = Annotated[str, Field(pattern=r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")]
 type EnvironmentName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
+
+
+class KeyringItem(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    service: Annotated[str, Field(min_length=1)]
+    username: Annotated[str, Field(min_length=1)]
+
+
+class KeyringSecretSource(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    keyring: KeyringItem = Field(description="Keyring entry that holds the value.")
+
+
+class EnvironmentSecretSource(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    env: EnvironmentName = Field(
+        description="Environment variable that holds the value in the shell that runs `llm-lab jobs submit`."
+    )
+
+
+def find_secret_source_kind(value: object) -> str | None:
+    # Pydantic reports the custom error of the discriminator when this returns None.
+    match value:
+        case KeyringSecretSource():
+            return "keyring"
+        case EnvironmentSecretSource():
+            return "env"
+        case Mapping():
+            match [kind for kind in ("keyring", "env") if kind in value]:
+                case [kind]:
+                    return kind
+                case _:
+                    return None
+        case _:
+            return None
+
+
+type SecretSource = Annotated[
+    Annotated[KeyringSecretSource, Tag("keyring")] | Annotated[EnvironmentSecretSource, Tag("env")],
+    Discriminator(
+        find_secret_source_kind,
+        custom_error_type="secret_source",
+        custom_error_message="Expected an object with exactly one of the keys keyring or env",
+    ),
+]
 
 
 class JobSpec(BaseModel):
@@ -17,7 +63,11 @@ class JobSpec(BaseModel):
     image: Annotated[str, Field(min_length=1)]
     command: Annotated[tuple[str, ...], Field(min_length=1)]
     environment: Mapping[EnvironmentName, str] = Field(default_factory=dict)
-    secret_environment: tuple[SecretName, ...] = ()
+    secret_environment: Mapping[EnvironmentName, SecretSource] = Field(
+        default_factory=dict,
+        description="Environment variables of the instance whose values `llm-lab jobs submit` reads from a local "
+        "keyring entry or a local environment variable.",
+    )
     disk_gb: PositiveFloat
     after_command: Annotated[tuple[str, ...], Field(min_length=1)] | None = Field(
         default=None,
