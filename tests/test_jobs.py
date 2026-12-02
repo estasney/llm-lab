@@ -1034,6 +1034,45 @@ def test_abandon_keeps_the_job_running_when_the_download_fails(workbench: Workbe
     assert (workbench.access.directory / "train").exists(), "Expected the keys to stay for another attempt."
 
 
+def test_sync_downloads_the_artifacts_directory_of_a_completed_job_and_then_destroys_the_instance(
+    workbench: Workbench,
+) -> None:
+    """
+    Arrange: a submitted job with an artifacts directory, whose instance is running and whose log has the exit code 0.
+    Act: sync the job.
+    Assert: the downloader received the job name, the public SSH endpoint of the instance and the artifacts
+        directory, the job succeeded, and the instance is destroyed.
+    """
+    workbench.vast.actual_statuses = iter(["running"])
+    workbench.orchestrator.submit(build_spec_with_artifacts())
+
+    record = workbench.orchestrator.sync("train")
+
+    assert workbench.downloader.downloads == [("train", SshEndpoint("203.0.113.5", 41022), "/workspace/artifacts")]
+    assert isinstance(record.status, Succeeded)
+    assert workbench.vast.live_instances == {}
+
+
+def test_sync_keeps_a_completed_job_running_when_the_download_fails(workbench: Workbench) -> None:
+    """
+    Arrange: a submitted job with an artifacts directory, whose instance is running and whose log has the exit code
+        0, and a downloader that raises an error.
+    Act: sync the job.
+    Assert: the sync raises the error of the downloader, the job is running, the instance is live, and the SSH keys
+        of the job are kept.
+    """
+    workbench.vast.actual_statuses = iter(["running"])
+    workbench.orchestrator.submit(build_spec_with_artifacts())
+    workbench.downloader.failure = CommandError("rsync exited with status 12")
+
+    with pytest.raises(CommandError, match="status 12"):
+        workbench.orchestrator.sync("train")
+
+    assert isinstance(workbench.orchestrator.read("train").status, Running)
+    assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
+    assert (workbench.access.directory / "train").exists(), "Expected the keys to stay for another attempt."
+
+
 def test_abandon_without_download_destroys_the_instance_at_once(workbench: Workbench) -> None:
     """
     Arrange: a submitted job with an artifacts directory.

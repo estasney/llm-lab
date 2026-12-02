@@ -21,7 +21,7 @@ A job manifest is a YAML file with these fields:
 - `project`: optional directory of the Python project that holds the code of the job. A relative path starts at the directory of the manifest file.
 - `environment` and `secret_environment`: optional environment variables and names of secrets.
 - `disk_gb`, `ttl_seconds_after_finished` and `placement`: the disk size, the time that the instance stays after the command ends, and the GPU request or the offer.
-- `artifacts_directory`: optional directory on the instance that `llm-lab jobs destroy` downloads.
+- `artifacts_directory`: optional directory on the instance that `llm-lab jobs status`, `llm-lab jobs sync` and `llm-lab jobs destroy` download before they destroy the instance.
 - `max_lifetime_seconds`: optional time limit for the command. When the limit ends, the instance stops the command, and the job reports the exit code 124.
 
 Without `project`, the command runs as written and the image must hold all code.
@@ -59,7 +59,7 @@ Your machine needs `uv`, `ssh` and `rsync`.
 ## Lifecycle
 
 1. `llm-lab jobs submit <manifest>` rents the first offer that fits the placement, in the order that the placement sets, and records the job.
-2. The job writes its exit code to the instance log. Run `llm-lab jobs status <name>` to record the result and destroy the instance. If you do not, the instance destroys itself after `ttl_seconds_after_finished`.
+2. The job writes its exit code to the instance log. Run `llm-lab jobs status <name>` to record the result, download the artifacts directory and destroy the instance. If the download fails, the instance keeps running. If you do not run the command, the instance destroys itself after `ttl_seconds_after_finished`.
 3. `llm-lab jobs list`, `llm-lab jobs history <name>` and `llm-lab jobs sync` show and refresh the recorded jobs.
 
 ## Stopping a job and SSH access
@@ -80,6 +80,36 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 5. Run `llm-lab jobs destroy <name> --no-download` when you do not need the server.
 
 When `max_lifetime_seconds` ends, the instance stops vLLM, the job reports the exit code 124, and the instance destroys itself after `ttl_seconds_after_finished`. The limit starts when the command starts, so it does not include the time that Vast.ai needs to pull the image.
+
+## DPO training
+
+A DPO job trains a LoRA adapter on preference pairs with the `trl dpo` program of the base image. The job is a project of your own that holds an experiment file.
+
+An experiment file is a YAML file with these sections:
+
+- `model`: the base model on the Hugging Face Hub, its optional `revision` and its `quantization` (`none`, `8bit` or `4bit`).
+- `dataset`: the source of the records. Its `kind` is `hub` for a Hub dataset, `bucket` for a file in a Hub bucket, or `local` for a file in the project.
+- `columns`: optional names of the columns that hold the prompt, the chosen answer and the rejected answer.
+- `adapter`: optional LoRA settings.
+- `loss`: optional DPO settings.
+- `optimization`: the learning rate, the number of epochs, the batch size and the `precision` (`bf16`, `fp16` or `fp32`).
+- `evaluation`: the fraction of the records that the training holds out, and the number of steps between two evaluations.
+- `output`: the directory on the instance that receives the result.
+
+`schemas/dpo.schema.json` is the JSON schema of an experiment file, and `llm-lab dpo schema` prints it. To let your IDE validate an experiment file, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/dpo.schema.json` on its first line. After you change the experiment model, run `llm-lab dpo schema > schemas/dpo.schema.json`.
+
+To run an experiment:
+
+1. Add `llm-lab-runtime` to the dependencies of the project. Training needs no extra.
+2. Put the experiment file in the package of the project, so that the wheel includes it. A `local` dataset file must be in the package too.
+3. Add a module to the project that calls `llm_lab.runtime.training.dpo.trainer.run_experiment_file` with the path of the experiment file.
+4. Write a job manifest with a base image that holds `/opt/trl`, a command that runs the module, and an `artifacts_directory` that is the `output.directory` of the experiment. List `HF_TOKEN` in `secret_environment` if the model, the dataset or the bucket is not public.
+5. Run `llm-lab jobs submit <manifest>`.
+6. Run `llm-lab jobs status <name>`. When the command has ended, llm-lab downloads the result to `.llm-lab/downloads/<name>` and then destroys the instance.
+
+The output directory holds the adapter, the two pair splits in `pairs`, and one checkpoint for each epoch. The file `trainer_state.json` of a checkpoint holds the training losses and the evaluation losses.
+
+The experiment field `output.upload` has no effect yet.
 
 ## Setup
 
