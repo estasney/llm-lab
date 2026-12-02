@@ -21,7 +21,7 @@ A job manifest is a YAML file with these fields:
 - `project`: optional directory of the Python project that holds the code of the job. A relative path starts at the directory of the manifest file.
 - `environment` and `secret_environment`: optional environment variables and names of secrets.
 - `disk_gb`, `ttl_seconds_after_finished` and `placement`: the disk size, the time that the instance stays after the command ends, and the GPU request or the offer.
-- `artifacts_directory`: optional directory on the instance that `llm-lab jobs destroy` downloads.
+- `artifacts_directory`: optional directory on the instance that `llm-lab jobs status`, `llm-lab jobs sync` and `llm-lab jobs destroy` download before they destroy the instance.
 - `max_lifetime_seconds`: optional time limit for the command. When the limit ends, the instance stops the command, and the job reports the exit code 124.
 
 Without `project`, the command runs as written and the image must hold all code.
@@ -59,7 +59,7 @@ Your machine needs `uv`, `ssh` and `rsync`.
 ## Lifecycle
 
 1. `llm-lab jobs submit <manifest>` rents the first offer that fits the placement, in the order that the placement sets, and records the job.
-2. The job writes its exit code to the instance log. Run `llm-lab jobs status <name>` to record the result and destroy the instance. If you do not, the instance destroys itself after `ttl_seconds_after_finished`.
+2. The job writes its exit code to the instance log. Run `llm-lab jobs status <name>` to record the result, download the artifacts directory and destroy the instance. If the download fails, the instance keeps running. If you do not run the command, the instance destroys itself after `ttl_seconds_after_finished`.
 3. `llm-lab jobs list`, `llm-lab jobs history <name>` and `llm-lab jobs sync` show and refresh the recorded jobs.
 
 ## Stopping a job and SSH access
@@ -105,7 +105,7 @@ To run an experiment:
 3. Add a module to the project that calls `llm_lab.runtime.training.dpo.trainer.run_experiment_file` with the path of the experiment file.
 4. Write a job manifest with a base image that holds `/opt/trl`, a command that runs the module, and an `artifacts_directory` that is the `output.directory` of the experiment. List `HF_TOKEN` in `secret_environment` if the model, the dataset or the bucket is not public.
 5. Run `llm-lab jobs submit <manifest>`.
-6. Run `llm-lab jobs destroy <name>` to download the result. `llm-lab jobs status <name>` destroys the instance of a finished job without a download, so do not run it before the download.
+6. Run `llm-lab jobs status <name>`. When the command has ended, llm-lab downloads the result to `.llm-lab/downloads/<name>` and then destroys the instance.
 
 The output directory holds the adapter, the two pair splits in `pairs`, and one checkpoint for each epoch. The file `trainer_state.json` of a checkpoint holds the training losses and the evaluation losses.
 

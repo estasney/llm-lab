@@ -201,7 +201,10 @@ class JobOrchestrator:
                 match observation:
                     case Active():
                         return record
-                    case Completed() | Halted():
+                    case Completed():
+                        self.download_artifacts(record.spec, instance_id)
+                        return self.finish(record, [instance_id], conclude(running, self.read_clock(), observation))
+                    case Halted():
                         return self.finish(record, [instance_id], conclude(running, self.read_clock(), observation))
                     case _:
                         assert_never(observation)
