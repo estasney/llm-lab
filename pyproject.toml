@@ -1,6 +1,6 @@
 [project]
 name = "llm-lab-runtime"
-version = "0.3.3"
+version = "0.3.4"
 description = "Run jobs on rented Vast.ai instances and manage their lifecycle."
 requires-python = ">=3.12"
 dependencies = [
