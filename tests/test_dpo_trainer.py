@@ -18,7 +18,9 @@ def install_fake_trl(directory: Path, monkeypatch: pytest.MonkeyPatch, program: 
     monkeypatch.setenv("PATH", f"{directory}:{Path(sys.executable).parent}")
 
 
-def write_experiment_file(directory: Path, output: Path, model: str = "{name: Qwen/Qwen3-8B}") -> Path:
+def write_experiment_file(
+    directory: Path, output: Path, model: str = "{name: Qwen/Qwen3-8B}", precision: str = "bf16"
+) -> Path:
     pairs = [
         {"prompt": f"What is {index} plus one?", "chosen": f"It is {index + 1}.", "rejected": "I do not know."}
         for index in range(10)
@@ -41,6 +43,7 @@ def write_experiment_file(directory: Path, output: Path, model: str = "{name: Qw
           batch_size: 4
           gradient_accumulation_steps: 2
           max_length: 512
+          precision: {precision}
           seed: 7
         evaluation:
           fraction: 0.2
@@ -103,6 +106,8 @@ def test_command_trains_a_lora_adapter_with_trl_dpo_from_the_fields_of_the_exper
         "2",
         "--seed",
         "7",
+        "--dtype",
+        "bfloat16",
         "--bf16",
         "true",
         "--fp16",
@@ -130,6 +135,55 @@ def test_command_names_the_model_revision_of_the_experiment(tmp_path: Path) -> N
     actual = build_trl_command(read_experiment_file(file), Path("/workspace/artifacts/pairs"))
 
     assert actual[2:6] == ["--model_name_or_path", "Qwen/Qwen3-8B", "--model_revision", "v2"], f"Got {actual[2:6]}."
+
+
+@pytest.mark.parametrize(
+    ("quantization", "flags"),
+    [
+        ("8bit", ["--load_in_8bit"]),
+        ("4bit", ["--load_in_4bit", "--bnb_4bit_quant_type", "nf4", "--use_bnb_nested_quant"]),
+    ],
+)
+def test_command_loads_the_base_model_with_the_quantization_of_the_experiment(
+    tmp_path: Path, quantization: str, flags: list[str]
+) -> None:
+    """
+    Arrange: an experiment whose model has the quantization 8bit or 4bit.
+    Act: build the trl command.
+    Assert: directly after the model name, the command has the 8-bit flag, or the 4-bit flag with the NF4 format
+        and nested quantization.
+    """
+    model = f"{{name: Qwen/Qwen3-8B, quantization: {quantization}}}"
+    file = write_experiment_file(tmp_path, Path("/workspace/artifacts"), model)
+
+    actual = build_trl_command(read_experiment_file(file), Path("/workspace/artifacts/pairs"))
+
+    following = actual[4 : 4 + len(flags)]
+    assert following == flags, f"Expected {flags} after the model name, got {following}."
+
+
+@pytest.mark.parametrize(
+    ("precision", "flags"),
+    [
+        ("fp16", ["--dtype", "float16", "--bf16", "false", "--fp16", "true"]),
+        ("fp32", ["--dtype", "float32", "--bf16", "false", "--fp16", "false"]),
+    ],
+)
+def test_command_sets_the_weight_format_and_the_mixed_precision_from_the_precision(
+    tmp_path: Path, precision: str, flags: list[str]
+) -> None:
+    """
+    Arrange: an experiment with the precision fp16 or fp32.
+    Act: build the trl command.
+    Assert: the command loads the weights in that number format and sets the bf16 and fp16 switches to match it.
+    """
+    file = write_experiment_file(tmp_path, Path("/workspace/artifacts"), precision=precision)
+
+    actual = build_trl_command(read_experiment_file(file), Path("/workspace/artifacts/pairs"))
+
+    start = actual.index("--dtype")
+    following = actual[start : start + len(flags)]
+    assert following == flags, f"Expected {flags}, got {following}."
 
 
 def test_run_writes_the_two_pair_splits_and_gives_their_directory_to_trl(

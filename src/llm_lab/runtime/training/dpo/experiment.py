@@ -12,12 +12,23 @@ from llm_lab.runtime.training.output import TrainingOutput
 type ColumnName = Annotated[str, Field(min_length=1)]
 
 
+class Quantization(StrEnum):
+    none = "none"
+    bits8 = "8bit"
+    bits4 = "4bit"
+
+
 class BaseModelSource(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: HubRepositoryName
     revision: Annotated[str, Field(min_length=1)] | None = Field(
         default=None, description="Branch, tag or commit of the model repository. Without it, the default branch."
+    )
+    quantization: Quantization = Field(
+        default=Quantization.none,
+        description="Number of bits of the base model weights in GPU memory. 4bit is QLoRA: NF4 weights with nested "
+        "quantization. The adapter weights are not quantized.",
     )
 
 
@@ -74,8 +85,8 @@ class Optimization(BaseModel):
     )
     precision: Precision = Field(
         default=Precision.bf16,
-        description="Number format of the forward pass. bf16 needs a GPU with the CUDA compute capability 8.0 or "
-        "higher. fp16 is for older GPUs. fp32 also runs without a GPU.",
+        description="Number format of the loaded model weights and of the forward pass. bf16 needs a GPU with the "
+        "CUDA compute capability 8.0 or higher. fp16 is for older GPUs. fp32 also runs without a GPU.",
     )
     seed: NonNegativeInt = Field(default=0, description="Seed for the record split, the record order and the adapter.")
 

@@ -2,7 +2,7 @@ import subprocess
 from pathlib import Path
 from typing import assert_never
 
-from llm_lab.runtime.training.dpo.experiment import DpoExperiment, Precision, read_experiment_file
+from llm_lab.runtime.training.dpo.experiment import DpoExperiment, Precision, Quantization, read_experiment_file
 from llm_lab.runtime.training.dpo.pairs import PreferencePairs, split_pairs
 from llm_lab.runtime.training.records import load_records
 
@@ -24,19 +24,29 @@ def build_trl_command(experiment: DpoExperiment, pairs_directory: Path) -> list[
             assert_never(experiment.adapter.target_modules)
     match experiment.optimization.precision:
         case Precision.bf16:
-            precision = ["--bf16", "true", "--fp16", "false"]
+            precision = ["--dtype", "bfloat16", "--bf16", "true", "--fp16", "false"]
         case Precision.fp16:
-            precision = ["--bf16", "false", "--fp16", "true"]
+            precision = ["--dtype", "float16", "--bf16", "false", "--fp16", "true"]
         case Precision.fp32:
-            precision = ["--bf16", "false", "--fp16", "false"]
+            precision = ["--dtype", "float32", "--bf16", "false", "--fp16", "false"]
         case _:
             assert_never(experiment.optimization.precision)
+    match experiment.model.quantization:
+        case Quantization.none:
+            quantization = []
+        case Quantization.bits8:
+            quantization = ["--load_in_8bit"]
+        case Quantization.bits4:
+            quantization = ["--load_in_4bit", "--bnb_4bit_quant_type", "nf4", "--use_bnb_nested_quant"]
+        case _:
+            assert_never(experiment.model.quantization)
     return [
         "trl",
         "dpo",
         "--model_name_or_path",
         experiment.model.name,
         *revision,
+        *quantization,
         "--dataset_name",
         str(pairs_directory),
         "--dataset_train_split",
