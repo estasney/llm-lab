@@ -11,29 +11,9 @@ from pydantic import BaseModel, Field, SecretStr
 
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import InstanceAccess, SshEndpoint
-from llm_lab.jobs.protocol import (
-    Active,
-    Completed,
-    ExcludedCountries,
-    ExplicitOffer,
-    Halted,
-    IncludedCountries,
-    JobSpec,
-    OfferOrder,
-    ResourceRequest,
-)
+from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec
 from llm_lab.keyring_settings import SecretName
 from llm_lab.settings import Settings
-
-
-class Offer(BaseModel):
-    id: int
-    dph_total: float
-    dlperf_per_dphtotal: float
-
-
-class OfferPage(BaseModel):
-    offers: list[Offer]
 
 
 class CreatedInstance(BaseModel):
@@ -76,69 +56,6 @@ class RequestedLog(BaseModel):
 
 def label_job(job_name: str) -> str:
     return f"llm-lab-job-{job_name}"
-
-
-def build_offer_query(request: ResourceRequest, disk_gb: float, limit: int) -> dict[str, object]:
-    ceilings = {
-        "dph_base": request.max_compute_dollars_per_hour,
-        "storage_cost": request.max_storage_dollars_per_gb_month,
-        "inet_down_cost": request.max_download_dollars_per_gb,
-        "inet_up_cost": request.max_upload_dollars_per_gb,
-    }
-    floors = {
-        "gpu_ram": None if request.min_gpu_ram_gb is None else request.min_gpu_ram_gb * 1000,
-        "compute_cap": None if request.min_compute_capability is None else round(request.min_compute_capability * 100),
-        "reliability": request.min_reliability,
-        "inet_down": request.min_download_mbps,
-        "inet_up": request.min_upload_mbps,
-        "cpu_ram": None if request.min_cpu_ram_gb is None else request.min_cpu_ram_gb * 1000,
-        "cpu_cores": request.min_cpu_cores,
-        "disk_bw": request.min_disk_mb_per_second,
-    }
-    match request.gpu_name:
-        case str() as name:
-            gpu_name = {"eq": name}
-        case tuple() as names:
-            gpu_name = {"in": list(names)}
-        case _:
-            assert_never(request.gpu_name)
-    match request.order:
-        case OfferOrder.price:
-            order = ["dph_total", "asc"]
-        case OfferOrder.performance_per_dollar:
-            order = ["dlperf_per_dphtotal", "desc"]
-        case _:
-            assert_never(request.order)
-    match request.countries:
-        case IncludedCountries(include=codes):
-            location = {"geolocation": {"in": list(codes)}}
-        case ExcludedCountries(exclude=codes):
-            location = {"geolocation": {"notin": list(codes)}}
-        case None:
-            location = {}
-        case _:
-            assert_never(request.countries)
-    return {
-        **{field: {"lte": ceiling} for field, ceiling in ceilings.items() if ceiling is not None},
-        **{field: {"gte": floor} for field, floor in floors.items() if floor is not None},
-        **location,
-        **({"datacenter": {"eq": True}} if request.datacenter_only else {}),
-        **({} if request.min_duration_hours is None else {"duration": {"gte": request.min_duration_hours * 3600}}),
-        "cuda_max_good": {"gte": request.min_cuda},
-        "gpu_name": gpu_name,
-        "num_gpus": {"eq": request.gpu_count},
-        "disk_space": {"gte": disk_gb},
-        "dph_total": {"lte": request.max_dollars_per_hour},
-        "verified": {"eq": True},
-        "external": {"eq": False},
-        "rentable": {"eq": True},
-        "rented": {"eq": False},
-        "direct_port_count": {"gte": 1},
-        "allocated_storage": disk_gb,
-        "type": "ondemand",
-        "order": [order],
-        "limit": limit,
-    }
 
 
 def build_job_command(spec: JobSpec, settings: Settings) -> str:
@@ -233,27 +150,6 @@ class VastInstanceProvider:
         self.api_key = settings.vast_api_key
         self.http = http
         self.sleep = sleep
-
-    def find_offers(self, spec: JobSpec) -> Sequence[int]:
-        match spec.placement:
-            case ExplicitOffer(offer_id=offer_id):
-                return [offer_id]
-            case ResourceRequest() as request:
-                response = self.call_api(
-                    "POST", "/v0/bundles/", build_offer_query(request, spec.disk_gb, self.settings.vast_offer_limit)
-                )
-                self.require_success(response)
-                offers = OfferPage.model_validate_json(response.content).offers
-                match request.order:
-                    case OfferOrder.price:
-                        ordered = sorted(offers, key=lambda offer: offer.dph_total)
-                    case OfferOrder.performance_per_dollar:
-                        ordered = sorted(offers, key=lambda offer: offer.dlperf_per_dphtotal, reverse=True)
-                    case _:
-                        assert_never(request.order)
-                return [offer.id for offer in ordered]
-            case _:
-                assert_never(spec.placement)
 
     def rent_offer(
         self, offer_id: int, spec: JobSpec, secrets: Mapping[SecretName, SecretStr], access: InstanceAccess

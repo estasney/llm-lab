@@ -20,20 +20,13 @@ A job manifest is a YAML file with these fields:
 - `command`: the command and its arguments.
 - `project`: optional directory of the Python project that holds the code of the job. A relative path starts at the directory of the manifest file.
 - `environment` and `secret_environment`: optional environment variables and names of secrets.
-- `disk_gb`, `ttl_seconds_after_finished` and `placement`: the disk size, the time that the instance stays after the command ends, and the GPU request or the offer.
+- `disk_gb` and `ttl_seconds_after_finished`: the disk size, and the time that the instance stays after the command ends.
 - `artifacts_directory`: optional directory on the instance that `llm-lab jobs status`, `llm-lab jobs sync` and `llm-lab jobs destroy` download before they destroy the instance.
 - `max_lifetime_seconds`: optional time limit for the command. When the limit ends, the instance stops the command, and the job reports the exit code 124.
 
 Without `project`, the command runs as written and the image must hold all code.
 
-A `placement` of kind `resources` needs `gpu_name`, `gpu_count` and `max_dollars_per_hour`. `gpu_name` is one GPU model or a list of GPU models, and with a list the host must have one of them. These fields are optional:
-
-- `min_gpu_ram_gb`: minimum VRAM of each GPU.
-- `min_compute_capability`: minimum CUDA compute capability. For FP16 tensor cores, use 7.0 (V100 and newer). For INT8 tensor cores, use 7.5 (RTX 20 series, T4 and newer). For native BF16 and TF32, use 8.0 (A100, RTX 30 series and newer). For native FP8, use 8.9 (RTX 40 series, L4, L40, H100 and newer). For native NVFP4, use 10.0 (B200, RTX 50 series).
-- `min_reliability`: minimum reliability score of the host, from 0 to 1.
-- `min_download_mbps` and `min_upload_mbps`: minimum network speed.
-- `min_cpu_ram_gb`, `min_cpu_cores` and `min_disk_mb_per_second`: minimum host RAM, virtual CPU count and disk read speed.
-- `order`: `price` (default) tries the offer with the lowest total hourly price first, and `performance_per_dollar` tries the offer with the highest deep learning performance per dollar first.
+The manifest does not select the machine. You give a Vast.ai offer ID to `llm-lab jobs submit`. An offer ID is valid only for a short time, so it is not a field of the manifest.
 
 `schemas/job.schema.json` is the JSON schema of a manifest. To let your IDE validate a manifest, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/job.schema.json` on the first line of the manifest, or write the schema to a local file with `llm-lab jobs schema`. After you change the manifest model, run `llm-lab jobs schema > schemas/job.schema.json`. A test fails when the file is out of date.
 
@@ -56,15 +49,40 @@ If the wheel does not reach the instance in `LLM_LAB_JOB_CODE_TIMEOUT_SECONDS` (
 
 Your machine needs `uv`, `ssh` and `rsync`.
 
+## Finding an offer
+
+Use the Vast.ai CLI to find an offer. This command prints the offer with the lowest hourly price as JSON, and `jq` prints its ID:
+
+```shell
+vastai search offers 'gpu_name=RTX_4090 num_gpus=1 reliability>=0.98 direct_port_count>=1 cuda_vers>=13' -o 'dph' --storage 40 --limit 1 --raw | jq '.[0].id'
+```
+
+The query must hold `direct_port_count>=1` and `cuda_vers>=13`:
+
+- `direct_port_count>=1`: the container runs `sshd` on a port that Vast.ai maps to a public port. llm-lab uses that port for SSH and rsync.
+- `cuda_vers>=13`: the images use CUDA 13.0, so the driver of the host must support CUDA 13.0 or newer.
+
+Other query fields:
+
+- `gpu_name`: the GPU model. Write spaces as underscores, as in `gpu_name=RTX_4090`. For a list of models, use `gpu_name in ["RTX 4090", "RTX 3090"]`.
+- `num_gpus` and `gpu_ram`: the GPU count and the VRAM of each GPU.
+- `reliability`: the reliability score of the host, from 0 to 1.
+- `dph`: the hourly price in dollars.
+- `geolocation`: the country of the host, as in `geolocation notin [CN]`.
+- `duration`: the time in days that the host stays available for rent.
+- `inet_down_cost`: the price of internet download traffic in dollars per GB.
+
+`--storage <GiB>` sets the disk size for the price. Give the `disk_gb` of the manifest. Run `vastai search offers --help` for all fields.
+
 ## Lifecycle
 
-1. `llm-lab jobs submit <manifest>` rents the first offer that fits the placement, in the order that the placement sets, and records the job.
+1. `llm-lab jobs submit <manifest> --offer <offer ID>` rents the offer and records the job. If Vast.ai does not rent the offer, the job is aborted. Find a new offer and submit again.
 2. The job writes its exit code to the instance log. Run `llm-lab jobs status <name>` to record the result, download the artifacts directory and destroy the instance. If the download fails, the instance keeps running. If you do not run the command, the instance destroys itself after `ttl_seconds_after_finished`.
 3. `llm-lab jobs list`, `llm-lab jobs history <name>` and `llm-lab jobs sync` show and refresh the recorded jobs.
 
 ## Stopping a job and SSH access
 
-Each job gets a throwaway SSH key pair and a throwaway host key when you submit it. The instance receives the public half of your key and the private half of its host key. Your machine keeps the private key and pins the host key under `.llm-lab/access/<job name>`, and llm-lab deletes them when the job finishes. The container runs `sshd` on port 2222, and Vast.ai maps that port to a public port, so a job rents only offers that have direct ports.
+Each job gets a throwaway SSH key pair and a throwaway host key when you submit it. The instance receives the public half of your key and the private half of its host key. Your machine keeps the private key and pins the host key under `.llm-lab/access/<job name>`, and llm-lab deletes them when the job finishes. The container runs `sshd` on port 2222, and Vast.ai maps that port to a public port, so the offer of a job must have direct ports.
 
 - `llm-lab jobs ssh <name>` opens a shell on the instance of a running job.
 - `llm-lab jobs destroy <name>` first downloads the artifacts directory of the job with rsync to `.llm-lab/downloads/<name>`, then destroys the instance. If the download fails, the instance keeps running. Add `--no-download` to destroy the instance at once.
@@ -74,7 +92,7 @@ Each job gets a throwaway SSH key pair and a throwaway host key when you submit 
 A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only on the loopback interface of the instance, so the instance opens no public port for it. Your machine reaches it through an SSH port forward that uses the throwaway key and the pinned host key of the job.
 
 1. Write a manifest with the `llm-lab-vllm` image and a command such as `[vllm, serve, <model>, --host, 127.0.0.1, --port, "8000"]`, and set `max_lifetime_seconds`. The server does not end by itself, so the limit is the control that stops the cost when your machine is off.
-2. Run `llm-lab jobs submit <manifest>`.
+2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
 3. Run `llm-lab jobs forward <name>`. The command forwards `127.0.0.1:8000` on your machine to port 8000 on the instance until you press Ctrl+C. Use `--remote-port` and `--local-port` for other ports, or set `LLM_LAB_JOB_FORWARD_REMOTE_PORT` and `LLM_LAB_JOB_FORWARD_LOCAL_PORT` to change the defaults.
 4. Send requests to `http://127.0.0.1:8000/v1`. The requests fail until vLLM has loaded the model.
 5. Run `llm-lab jobs destroy <name> --no-download` when you do not need the server.
@@ -86,7 +104,7 @@ When `max_lifetime_seconds` ends, the instance stops vLLM, the job reports the e
 A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `TRL` in `llm-lab-trl`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
 
 1. Write a manifest with one of the two images and the command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`, and set `max_lifetime_seconds`. JupyterLab does not end by itself, so the limit is the control that stops the cost when your machine is off.
-2. Run `llm-lab jobs submit <manifest>`.
+2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
 3. Run `jupyter-server list` in a shell from `llm-lab jobs ssh <name>`. The command prints the URL of the server with its token.
 4. Run `llm-lab jobs forward <name> --remote-port 8888 --local-port 8888`, and open the URL from step 3.
 5. Run `llm-lab jobs destroy <name>` when you do not need the session.
@@ -99,7 +117,7 @@ PyCharm and VS Code can also connect to the URL from step 3 as a remote Jupyter 
 2. Run `llm-lab db upgrade` to create the job database.
 3. Run `llm-lab secrets set VAST_API_KEY`. Run `llm-lab secrets set HF_TOKEN` if a job lists `HF_TOKEN` in `secret_environment`. Use a fine-grained token, because the instance runs on a machine that you do not control.
 
-Jobs rent only hosts whose driver supports CUDA 13.0 or newer, unless the placement sets another `min_cuda`.
+The images use CUDA 13.0. Rent only offers whose driver supports CUDA 13.0 or newer, with `cuda_vers>=13` in the query. See [Finding an offer](#finding-an-offer).
 
 ## Images
 
