@@ -56,20 +56,26 @@ def label_job(job_name: str) -> str:
     return f"llm-lab-job-{job_name}"
 
 
-def build_job_script(spec: JobSpec) -> str:
+def build_job_script(spec: JobSpec) -> list[str]:
     # The marker files keep the state across a restart of the container: the command and the after_command each
     # start at most one time, and the exit code line repeats the stored exit code on each start. The line is written
     # again after the after_command, because the output of the after_command can move the first line out of the log
-    # tail that llm-lab reads.
-    exit_code_line = 'echo "llm-lab-job-exit-code=$exit_code"'
-    job = [
-        "if [ ! -e /llm-lab-job-exit-code ]; then",
-        shlex.join(spec.command),
-        'echo "$?" > /llm-lab-job-exit-code',
-        "fi",
-        "exit_code=$(cat /llm-lab-job-exit-code)",
-        exit_code_line,
-    ]
+    # tail that llm-lab reads. A job without a command has no script, and its instance only runs sshd.
+    match spec.command:
+        case None:
+            return []
+        case tuple() as command:
+            exit_code_line = 'echo "llm-lab-job-exit-code=$exit_code"'
+            job = [
+                "if [ ! -e /llm-lab-job-exit-code ]; then",
+                shlex.join(command),
+                'echo "$?" > /llm-lab-job-exit-code',
+                "fi",
+                "exit_code=$(cat /llm-lab-job-exit-code)",
+                exit_code_line,
+            ]
+        case _:
+            assert_never(spec.command)
     match spec.after_command:
         case None:
             after: list[str] = []
@@ -83,7 +89,7 @@ def build_job_script(spec: JobSpec) -> str:
             ]
         case _:
             assert_never(spec.after_command)
-    return "\n".join([*job, *after])
+    return [*job, *after]
 
 
 def build_instance_request(
@@ -102,7 +108,7 @@ def build_instance_request(
             "-o 'AuthorizedKeysFile=/run/sshd/llm-lab-authorized-keys .ssh/authorized_keys' "
             "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password",
             "fi",
-            build_job_script(spec),
+            *build_job_script(spec),
             # The container stays up after the job, so that it does not exit and restart.
             "sleep infinity",
         ]
