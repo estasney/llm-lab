@@ -6,7 +6,9 @@ requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
     "cryptography>=50.0.2",
+    "datasets>=5.2.0",
     "httpx>=0.28.1",
+    "huggingface-hub>=2.5.0",
     "keyring>=25.7.0",
     "pycountry>=26.2.16",
     "pydantic>=2.14.4",
@@ -24,11 +26,6 @@ inference = [
     "pregel-redux>=0.6.0",
 ]
 
-training = [
-    "datasets>=5.2.0",
-    "huggingface-hub>=2.5.0",
-]
-
 [project.scripts]
 llm-lab = "llm_lab.cli:app"
 
@@ -44,7 +41,7 @@ llm-lab-runtime = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "llm-lab-runtime[inference,training]",
+    "llm-lab-runtime[inference]",
     "ast-grep-cli>=0.51.2",
     "basedpyright>=1.40.2",
     "pytest>=9.1.1,<9.2",
