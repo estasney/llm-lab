@@ -1,8 +1,5 @@
-import shlex
 import shutil
-import subprocess
 from dataclasses import dataclass
-from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
@@ -80,35 +77,3 @@ class JobAccessStore:
             "root",
             endpoint.host,
         ]
-
-
-class RsyncDownloader:
-    def __init__(self, settings: Settings, access: JobAccessStore) -> None:
-        self.directory = settings.job_downloads_dir
-        self.access = access
-
-    def download(self, job_name: str, endpoint: SshEndpoint, remote_directory: str) -> Path:
-        *ssh, host = self.access.build_ssh_command(job_name, endpoint)
-        local_directory = self.directory / job_name
-        local_directory.mkdir(parents=True, exist_ok=True)
-        command = [
-            "rsync",
-            "--archive",
-            "--partial",
-            "--rsh",
-            shlex.join(ssh),
-            f"{host}:{remote_directory.rstrip('/')}/",
-            f"{local_directory}/",
-        ]
-        try:
-            status = subprocess.run(command, check=False).returncode
-        except FileNotFoundError as error:
-            raise CommandError(
-                "rsync is not installed. Install rsync, or destroy the job with --no-download."
-            ) from error
-        if status != 0:
-            raise CommandError(
-                f"rsync exited with status {status}, so the instance of job {job_name} still runs. "
-                f"Run the command again, or destroy the job with --no-download."
-            )
-        return local_directory

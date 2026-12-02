@@ -78,18 +78,36 @@
       "description": "Time limit in seconds for the command. Without it, the command has no time limit.",
       "title": "Max Lifetime Seconds"
     },
-    "artifacts_directory": {
+    "after_command": {
       "anyOf": [
         {
-          "pattern": "^/",
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
         },
         {
           "type": "null"
         }
       ],
       "default": null,
-      "title": "Artifacts Directory"
+      "description": "Command that the instance runs one time after the command ends. LLM_LAB_JOB_EXIT_CODE holds the exit code of the command.",
+      "title": "After Command"
+    },
+    "after_command_timeout_seconds": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Time limit in seconds for the after_command. Without it, the after_command has no time limit.",
+      "title": "After Command Timeout Seconds"
     }
   },
   "required": [

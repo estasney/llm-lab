@@ -35,13 +35,27 @@ class JobSpec(BaseModel):
         default=None,
         description="Time limit in seconds for the command. Without it, the command has no time limit.",
     )
-    artifacts_directory: Annotated[str, Field(pattern=r"^/")] | None = None
+    after_command: Annotated[tuple[str, ...], Field(min_length=1)] | None = Field(
+        default=None,
+        description="Command that the instance runs one time after the command ends. LLM_LAB_JOB_EXIT_CODE holds "
+        "the exit code of the command.",
+    )
+    after_command_timeout_seconds: PositiveInt | None = Field(
+        default=None,
+        description="Time limit in seconds for the after_command. Without it, the after_command has no time limit.",
+    )
 
     @model_validator(mode="after")
     def reject_names_in_both_environments(self) -> Self:
         repeated = sorted(set(self.environment) & set(self.secret_environment))
         if repeated:
             raise ValueError(f"names {repeated!r} are in environment and in secret_environment")
+        return self
+
+    @model_validator(mode="after")
+    def reject_after_command_timeout_without_after_command(self) -> Self:
+        if self.after_command_timeout_seconds is not None and self.after_command is None:
+            raise ValueError("after_command_timeout_seconds is set, but after_command is not")
         return self
 
 

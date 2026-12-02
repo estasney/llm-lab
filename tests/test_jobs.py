@@ -1,12 +1,10 @@
 import base64
 import json
 import os
-import shlex
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import assert_never
 
 import httpx
 import keyring
@@ -22,10 +20,10 @@ from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from llm_lab.cli import app
-from llm_lab.cli.jobs.deps import get_artifact_downloader, get_http_client
+from llm_lab.cli.jobs.deps import get_http_client
 from llm_lab.database import build_migration_config
 from llm_lab.errors import CommandError
-from llm_lab.jobs.access import JobAccessStore, RsyncDownloader, SshEndpoint
+from llm_lab.jobs.access import JobAccessStore, SshEndpoint
 from llm_lab.jobs.orchestrator import JobOrchestrator
 from llm_lab.jobs.protocol import (
     Aborted,
@@ -136,19 +134,6 @@ class MemoryKeyring(KeyringBackend):
 
 
 @dataclass
-class FakeDownloader:
-    directory: Path
-    downloads: list[tuple[str, SshEndpoint, str]] = field(default_factory=list)
-    failure: CommandError | None = None
-
-    def download(self, job_name: str, endpoint: SshEndpoint, remote_directory: str) -> Path:
-        if self.failure is not None:
-            raise self.failure
-        self.downloads.append((job_name, endpoint, remote_directory))
-        return self.directory / job_name
-
-
-@dataclass
 class Workbench:
     vast: FakeVast
     engine: Engine
@@ -156,7 +141,6 @@ class Workbench:
     orchestrator: JobOrchestrator
     sleeps: list[float]
     access: JobAccessStore
-    downloader: FakeDownloader
 
 
 @pytest.fixture
@@ -169,10 +153,8 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
     keyring.set_password("llm-lab", "HF_TOKEN", "hf-secret-value")
     monkeypatch.setenv("LLM_LAB_JOB_DATABASE_PATH", str(tmp_path / "jobs.sqlite3"))
     monkeypatch.setenv("LLM_LAB_JOB_ACCESS_DIR", str(tmp_path / "access"))
-    monkeypatch.setenv("LLM_LAB_JOB_DOWNLOADS_DIR", str(tmp_path / "downloads"))
     settings = Settings()
     access = JobAccessStore(settings)
-    downloader = FakeDownloader(settings.job_downloads_dir)
     engine = settings.database_engine
     command.upgrade(build_migration_config(engine), "head")
     session = Session(engine)
@@ -191,12 +173,10 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
             session,
             SettingsSecretSource(settings),
             access,
-            downloader,
             SteppingClock().read,
         ),
         sleeps,
         access,
-        downloader,
     )
     session.close()
     engine.dispose()
@@ -240,8 +220,8 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
     Assert: the job is running on the instance of that offer, the only request to Vast.ai is the rent request of that
         offer, no request waited for a retry, the rent request has the image, the disk, the label, the environment
         with the secret value and the SSH keys, and a script that starts sshd, runs the quoted command one time,
-        prints the exit code and then destroys the instance after the time to live, and the record and the database
-        have the secret name but not the secret value.
+        stores and prints the exit code and then destroys the instance after the time to live, and the record and
+        the database have the secret name but not the secret value.
     """
     record = workbench.orchestrator.submit(build_spec(), 11)
 
@@ -280,12 +260,12 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
             "-o 'AuthorizedKeysFile=/run/sshd/llm-lab-authorized-keys .ssh/authorized_keys' "
             "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password\n"
             "fi\n"
-            "if [ ! -e /llm-lab-job-done ]; then\n"
+            "if [ ! -e /llm-lab-job-exit-code ]; then\n"
             "python train.py --note 'two words'\n"
-            "exit_code=$?\n"
-            "touch /llm-lab-job-done\n"
-            'echo "llm-lab-job-exit-code=$exit_code"\n'
+            'echo "$?" > /llm-lab-job-exit-code\n'
             "fi\n"
+            "exit_code=$(cat /llm-lab-job-exit-code)\n"
+            'echo "llm-lab-job-exit-code=$exit_code"\n'
             "sleep 600\n"
             'curl -fsS -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
             '"https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"',
@@ -358,7 +338,7 @@ def test_cli_upgrade_reports_whether_it_applied_a_migration(
     first = CliRunner().invoke(app, ["db", "upgrade"], catch_exceptions=False)
     second = CliRunner().invoke(app, ["db", "upgrade"], catch_exceptions=False)
 
-    assert first.output == "Migrated to d5a6e3988e64.\n"
+    assert first.output == "Migrated to 54e0efa8cb45.\n"
     assert second.output == "Already current.\n"
 
 
@@ -419,6 +399,41 @@ def test_upgrade_deletes_the_project_and_the_code_digest_from_stored_job_records
             "code_digest": "0a1b",
         },
         {"spec": build_spec().model_dump(mode="json") | {"project": None}, "status": status, "code_digest": None},
+    ]
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO job_transitions (name, condition, record) VALUES ('train', 'pending', :record)"),
+            [{"record": json.dumps(record)} for record in stored],
+        )
+
+    command.upgrade(config, "head")
+
+    with engine.connect() as connection:
+        records = [
+            JobRecord.model_validate_json(record)
+            for record in connection.execute(text("SELECT record FROM job_transitions")).scalars()
+        ]
+    engine.dispose()
+    assert [record.spec for record in records] == [build_spec(), build_spec()]
+
+
+def test_upgrade_deletes_the_artifacts_directory_from_stored_job_specs(tmp_path: Path) -> None:
+    """
+    Arrange: a database at the revision before the deletion of the artifacts directory, with a stored record whose job
+        spec has an artifacts directory, and a stored record whose artifacts directory is null.
+    Act: upgrade the database to the head revision.
+    Assert: each stored record loads as a job record, and its spec is the spec without the artifacts directory.
+    """
+    engine = Settings(job_database_path=tmp_path / "old.sqlite3").database_engine
+    config = build_migration_config(engine)
+    command.upgrade(config, "d5a6e3988e64")
+    status = {"condition": "pending", "submitted_at": "2026-01-01T00:00:00Z"}
+    stored = [
+        {
+            "spec": build_spec().model_dump(mode="json") | {"artifacts_directory": "/workspace/artifacts"},
+            "status": status,
+        },
+        {"spec": build_spec().model_dump(mode="json") | {"artifacts_directory": None}, "status": status},
     ]
     with engine.begin() as connection:
         connection.execute(
@@ -645,23 +660,22 @@ def test_abandon_destroys_each_instance_of_the_job_and_records_the_job_as_aborte
 ) -> None:
     """
     Arrange: a fake Vast.ai that returns an error for a delete request of an instance that is not live, a submitted
-        job without an artifacts directory, a second instance with the label of the job, and an instance of a
-        different job.
-    Act: abandon the job with download, then abandon the job a second time.
-    Assert: the job is aborted, the stored record is the same, only the instance of the different job is live, no
-        download occurred, and the second abandon returns the same record.
+        job, a second instance with the label of the job, and an instance of a different job.
+    Act: abandon the job, then abandon the job a second time.
+    Assert: the job is aborted, the stored record is the same, only the instance of the different job is live, the SSH
+        keys of the job are removed, and the second abandon returns the same record.
     """
     workbench.vast.missing_instance_response = missing_instance_response
     workbench.orchestrator.submit(build_spec(), 11)
     workbench.vast.live_instances |= {502: "llm-lab-job-train", 503: "llm-lab-job-other"}
 
-    abandonment = workbench.orchestrator.abandon("train", download=True)
+    record = workbench.orchestrator.abandon("train")
 
-    assert isinstance(abandonment.record.status, Aborted)
-    assert workbench.orchestrator.read("train") == abandonment.record
+    assert isinstance(record.status, Aborted)
+    assert workbench.orchestrator.read("train") == record
     assert workbench.vast.live_instances == {503: "llm-lab-job-other"}
-    assert abandonment.downloaded_to is None, "Expected no download for a job without an artifacts directory."
-    assert workbench.orchestrator.abandon("train", download=True).record == abandonment.record
+    assert not (workbench.access.directory / "train").exists(), "Expected the throwaway keys to be removed."
+    assert workbench.orchestrator.abandon("train") == record
 
 
 def test_settings_read_a_keyring_entry_only_for_a_field_with_the_annotation(workbench: Workbench) -> None:
@@ -752,6 +766,10 @@ def test_unknown_job_name_is_rejected(workbench: Workbench) -> None:
         {"secret_environment": ["WANDB_API_KEY"]},
         {"placement": {"kind": "offer", "offer_id": 11}},
         {"project": "/work/train-job"},
+        {"artifacts_directory": "/workspace/artifacts"},
+        {"after_command": []},
+        {"after_command": ["upload"], "after_command_timeout_seconds": 0},
+        {"after_command_timeout_seconds": 600},
     ],
 )
 def test_invalid_manifest_is_rejected(change: dict[str, object]) -> None:
@@ -829,10 +847,6 @@ def test_cli_submits_a_manifest_file_and_reports_the_job_from_the_database(
     assert workbench.vast.live_instances == {}
 
 
-def build_spec_with_artifacts() -> JobSpec:
-    return build_spec().model_copy(update={"artifacts_directory": "/workspace/artifacts"})
-
-
 def test_instance_receives_the_public_half_of_the_local_identity_and_the_private_half_of_the_pinned_host_key(
     workbench: Workbench,
 ) -> None:
@@ -860,95 +874,6 @@ def test_instance_receives_the_public_half_of_the_local_identity_and_the_private
         0o600,
     )
     assert actual == expected, f"Expected the identity, the pinned host key and the file mode {expected}, got {actual}."
-
-
-def test_abandon_downloads_the_artifacts_directory_and_then_destroys_the_instance(workbench: Workbench) -> None:
-    """
-    Arrange: a submitted job with an artifacts directory.
-    Act: abandon the job with download.
-    Assert: the downloader received the job name, the public SSH endpoint of the instance and the artifacts
-        directory, the result has the local download directory, the job is aborted, the instance is destroyed, and
-        the SSH keys of the job are removed.
-    """
-    workbench.orchestrator.submit(build_spec_with_artifacts(), 11)
-
-    abandonment = workbench.orchestrator.abandon("train", download=True)
-
-    assert workbench.downloader.downloads == [("train", SshEndpoint("203.0.113.5", 41022), "/workspace/artifacts")]
-    assert abandonment.downloaded_to == workbench.downloader.directory / "train"
-    assert isinstance(abandonment.record.status, Aborted)
-    assert workbench.vast.live_instances == {}
-    assert not (workbench.access.directory / "train").exists(), "Expected the throwaway keys to be removed."
-
-
-def test_abandon_keeps_the_job_running_when_the_download_fails(workbench: Workbench) -> None:
-    """
-    Arrange: a submitted job with an artifacts directory, and a downloader that raises an error.
-    Act: abandon the job with download.
-    Assert: the abandon raises the error of the downloader, the job is running, the instance is live, and the SSH keys
-        of the job are kept.
-    """
-    workbench.orchestrator.submit(build_spec_with_artifacts(), 11)
-    workbench.downloader.failure = CommandError("rsync exited with status 12")
-
-    with pytest.raises(CommandError, match="status 12"):
-        workbench.orchestrator.abandon("train", download=True)
-
-    assert isinstance(workbench.orchestrator.read("train").status, Running)
-    assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
-    assert (workbench.access.directory / "train").exists(), "Expected the keys to stay for another attempt."
-
-
-def test_sync_downloads_the_artifacts_directory_of_a_completed_job_and_then_destroys_the_instance(
-    workbench: Workbench,
-) -> None:
-    """
-    Arrange: a submitted job with an artifacts directory, whose instance is running and whose log has the exit code 0.
-    Act: sync the job.
-    Assert: the downloader received the job name, the public SSH endpoint of the instance and the artifacts
-        directory, the job succeeded, and the instance is destroyed.
-    """
-    workbench.vast.actual_statuses = iter(["running"])
-    workbench.orchestrator.submit(build_spec_with_artifacts(), 11)
-
-    record = workbench.orchestrator.sync("train")
-
-    assert workbench.downloader.downloads == [("train", SshEndpoint("203.0.113.5", 41022), "/workspace/artifacts")]
-    assert isinstance(record.status, Succeeded)
-    assert workbench.vast.live_instances == {}
-
-
-def test_sync_keeps_a_completed_job_running_when_the_download_fails(workbench: Workbench) -> None:
-    """
-    Arrange: a submitted job with an artifacts directory, whose instance is running and whose log has the exit code
-        0, and a downloader that raises an error.
-    Act: sync the job.
-    Assert: the sync raises the error of the downloader, the job is running, the instance is live, and the SSH keys
-        of the job are kept.
-    """
-    workbench.vast.actual_statuses = iter(["running"])
-    workbench.orchestrator.submit(build_spec_with_artifacts(), 11)
-    workbench.downloader.failure = CommandError("rsync exited with status 12")
-
-    with pytest.raises(CommandError, match="status 12"):
-        workbench.orchestrator.sync("train")
-
-    assert isinstance(workbench.orchestrator.read("train").status, Running)
-    assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
-    assert (workbench.access.directory / "train").exists(), "Expected the keys to stay for another attempt."
-
-
-def test_abandon_without_download_destroys_the_instance_at_once(workbench: Workbench) -> None:
-    """
-    Arrange: a submitted job with an artifacts directory.
-    Act: abandon the job without download.
-    Assert: the downloader received no request, the result has no download directory, and the instance is destroyed.
-    """
-    workbench.orchestrator.submit(build_spec_with_artifacts(), 11)
-
-    abandonment = workbench.orchestrator.abandon("train", download=False)
-
-    assert (workbench.downloader.downloads, abandonment.downloaded_to, workbench.vast.live_instances) == ([], None, {})
 
 
 def test_throwaway_keys_are_removed_when_the_job_finishes_or_the_offer_is_not_available(workbench: Workbench) -> None:
@@ -981,18 +906,18 @@ def test_ssh_endpoint_is_rejected_when_the_instance_does_not_map_the_ssh_port(wo
         workbench.orchestrator.find_ssh_endpoint("train")
 
 
-def test_cli_opens_a_shell_with_the_throwaway_key_and_destroy_reports_the_download(
+def test_cli_opens_a_shell_with_the_throwaway_key_and_destroy_destroys_the_instance(
     workbench: Workbench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
-    Arrange: a submitted job with an artifacts directory, a replacement for os.execvp that records its arguments, and a
-        CLI that uses the fake Vast.ai and the fake downloader.
+    Arrange: a submitted job, a replacement for os.execvp that records its arguments, and a CLI that uses the fake
+        Vast.ai.
     Act: run the ssh command of the CLI, then run the destroy command of the CLI.
     Assert: the ssh command exits with code 0 and runs ssh with the mapped port, the identity file, the known hosts
         file, strict host key checking, the host key alias, the root user and the public address, and the destroy
-        command exits with code 1, prints the local download directory and destroys the instance.
+        command exits with code 1 and destroys the instance.
     """
-    workbench.orchestrator.submit(build_spec_with_artifacts(), 11)
+    workbench.orchestrator.submit(build_spec(), 11)
     executed: list[list[str]] = []
 
     def record_execution(file: str, arguments: list[str]) -> None:
@@ -1000,10 +925,7 @@ def test_cli_opens_a_shell_with_the_throwaway_key_and_destroy_reports_the_downlo
 
     monkeypatch.setattr(os, "execvp", record_execution)
     overridden = app.with_dependency_overrides(
-        {
-            get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(workbench.vast.handle)),
-            get_artifact_downloader: lambda: workbench.downloader,
-        }
+        {get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(workbench.vast.handle))}
     )
 
     ssh = CliRunner().invoke(overridden, ["jobs", "ssh", "train"], catch_exceptions=False)
@@ -1033,7 +955,6 @@ def test_cli_opens_a_shell_with_the_throwaway_key_and_destroy_reports_the_downlo
         ]
     ]
     assert destroy.exit_code == 1, "Expected the exit code of an aborted job."
-    assert f"Downloaded the artifacts of job train to {workbench.downloader.directory / 'train'}." in destroy.output
     assert workbench.vast.live_instances == {}
 
 
@@ -1094,50 +1015,59 @@ def test_instance_stops_the_command_when_the_maximum_lifetime_of_the_job_ends(wo
     workbench.orchestrator.submit(build_spec().model_copy(update={"max_lifetime_seconds": 7200}), 11)
 
     script = json.loads(workbench.vast.requests[-1].content)["args"][2]
-    assert "\ntimeout -k 60 7200 sh -c 'python train.py --note '\"'\"'two words'\"'\"''\nexit_code=$?\n" in script
+    assert (
+        "\ntimeout -k 60 7200 sh -c 'python train.py --note '\"'\"'two words'\"'\"''\n"
+        'echo "$?" > /llm-lab-job-exit-code\n'
+    ) in script
 
 
-@pytest.mark.parametrize(("status", "expected_error"), [(0, None), (12, "rsync exited with status 12")])
-def test_rsync_downloader_copies_the_remote_directory_through_the_job_ssh_command(
-    tmp_path: Path, workbench: Workbench, monkeypatch: pytest.MonkeyPatch, status: int, expected_error: str | None
+@pytest.mark.parametrize(
+    ("timeout_seconds", "after_command_line"),
+    [
+        (None, 'LLM_LAB_JOB_EXIT_CODE="$exit_code" sh -c \'upload "$OUT"\''),
+        (
+            900,
+            "LLM_LAB_JOB_EXIT_CODE=\"$exit_code\" timeout -k 60 900 sh -c 'sh -c '\"'\"'upload \"$OUT\"'\"'\"''",
+        ),
+    ],
+)
+def test_instance_runs_the_after_command_one_time_before_it_reports_the_exit_code(
+    workbench: Workbench, timeout_seconds: int | None, after_command_line: str
 ) -> None:
     """
-    Arrange: a fake rsync program on the PATH that records its arguments and exits with status 0 or with a
-        different status, and the SSH keys of a job.
-    Act: download the artifacts directory of the job with the rsync downloader.
-    Assert: the download returns the local download directory for status 0 and raises an error that names the status
-        for a different status, and rsync received the archive and partial options, the SSH command of the job and
-        the remote and local directories.
+    Arrange: a job spec with a maximum lifetime and an after_command, without or with a time limit for the
+        after_command.
+    Act: submit the job.
+    Assert: after the time-limited command, the script stores the exit code, runs the quoted after_command with the
+        exit code in LLM_LAB_JOB_EXIT_CODE and under a timeout of its own time limit when it has one, marks the
+        after_command as started before it runs so that a restart does not run it again, then prints the exit code
+        and only then waits for the time to live.
     """
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    recorded = tmp_path / "rsync-arguments"
-    (tools / "rsync").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {recorded}\nexit {status}\n')
-    (tools / "rsync").chmod(0o755)
-    monkeypatch.setenv("PATH", str(tools))
-    workbench.access.create("train")
-    downloader = RsyncDownloader(Settings(), workbench.access)
-    endpoint = SshEndpoint("203.0.113.5", 41022)
+    spec = build_spec().model_copy(
+        update={
+            "max_lifetime_seconds": 7200,
+            "after_command": ("sh", "-c", 'upload "$OUT"'),
+            "after_command_timeout_seconds": timeout_seconds,
+        }
+    )
 
-    match expected_error:
-        case None:
-            assert downloader.download("train", endpoint, "/workspace/artifacts") == tmp_path / "downloads" / "train"
-        case str():
-            with pytest.raises(CommandError, match=expected_error):
-                downloader.download("train", endpoint, "/workspace/artifacts")
-        case _:
-            assert_never(expected_error)
+    workbench.orchestrator.submit(spec, 11)
 
-    *ssh, host = workbench.access.build_ssh_command("train", endpoint)
-    expected = [
-        "--archive",
-        "--partial",
-        "--rsh",
-        shlex.join(ssh),
-        f"{host}:/workspace/artifacts/",
-        f"{tmp_path / 'downloads' / 'train'}/",
-    ]
-    assert recorded.read_text().splitlines() == expected
+    script = json.loads(workbench.vast.requests[-1].content)["args"][2]
+    expected = (
+        "if [ ! -e /llm-lab-job-exit-code ]; then\n"
+        "timeout -k 60 7200 sh -c 'python train.py --note '\"'\"'two words'\"'\"''\n"
+        'echo "$?" > /llm-lab-job-exit-code\n'
+        "fi\n"
+        "exit_code=$(cat /llm-lab-job-exit-code)\n"
+        "if [ ! -e /llm-lab-after-command-started ]; then\n"
+        "touch /llm-lab-after-command-started\n"
+        f"{after_command_line}\n"
+        "fi\n"
+        'echo "llm-lab-job-exit-code=$exit_code"\n'
+        "sleep 600\n"
+    )
+    assert expected in script
 
 
 def test_committed_manifest_schema_matches_the_schema_command() -> None:

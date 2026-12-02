@@ -109,26 +109,9 @@ def show_job_history(name: JobNameArgument, session: DatabaseSessionDep) -> None
         typer.echo(f"{row.recorded_at.replace(tzinfo=UTC).isoformat()}\t{status.model_dump_json()}")
 
 
-type DownloadOption = Annotated[
-    bool,
-    typer.Option(
-        "--download/--no-download",
-        help="Download the artifacts directory of a running job before its instance is destroyed.",
-    ),
-]
-
-
 @app.command("destroy", help="Destroy the instances of a job.")
-def destroy_job(name: JobNameArgument, orchestrator: JobOrchestratorDep, *, download: DownloadOption = True) -> None:
-    abandonment = orchestrator.abandon(name, download=download)
-    match abandonment.downloaded_to:
-        case Path() as directory:
-            typer.echo(f"Downloaded the artifacts of job {name} to {directory}.", err=True)
-        case None:
-            pass
-        case _:
-            assert_never(abandonment.downloaded_to)
-    report(abandonment.record)
+def destroy_job(name: JobNameArgument, orchestrator: JobOrchestratorDep) -> None:
+    report(orchestrator.abandon(name))
 
 
 @app.command("ssh", help="Open a shell on the instance of a running job.")

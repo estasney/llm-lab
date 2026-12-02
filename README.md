@@ -19,13 +19,23 @@ A job manifest is a YAML file with these fields:
 - `image`: the Docker image.
 - `command`: the command and its arguments.
 - `environment` and `secret_environment`: optional environment variables and names of secrets.
-- `disk_gb` and `ttl_seconds_after_finished`: the disk size, and the time that the instance stays after the command ends.
-- `artifacts_directory`: optional directory on the instance that `llm-lab jobs status`, `llm-lab jobs sync` and `llm-lab jobs destroy` download before they destroy the instance.
+- `disk_gb` and `ttl_seconds_after_finished`: the disk size, and the time that the instance stays after the command and the after_command end.
 - `max_lifetime_seconds`: optional time limit for the command. When the limit ends, the instance stops the command, and the job reports the exit code 124.
+- `after_command` and `after_command_timeout_seconds`: an optional command that runs on the instance after the command ends, and its optional time limit. See [Command after the job](#command-after-the-job).
 
 The manifest does not select the machine. You give a Vast.ai offer ID to `llm-lab jobs submit`. An offer ID is valid only for a short time, so it is not a field of the manifest.
 
 `schemas/job.schema.json` is the JSON schema of a manifest. To let your IDE validate a manifest, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/job.schema.json` on the first line of the manifest, or write the schema to a local file with `llm-lab jobs schema`. After you change the manifest model, run `llm-lab jobs schema > schemas/job.schema.json`. A test fails when the file is out of date.
+
+### Command after the job
+
+`after_command` is a command that the instance runs one time after the command ends. It runs when the command exits with code 0, when it exits with another code, and when `max_lifetime_seconds` stops it. It runs on the instance, so it also runs when your machine is off. A typical use is an upload of the results to a bucket or another storage.
+
+- The variable `LLM_LAB_JOB_EXIT_CODE` holds the exit code of the command. The after_command also gets the `environment` and `secret_environment` of the job.
+- `after_command_timeout_seconds` is an optional time limit for the after_command. When the limit ends, the instance stops the after_command. Without it, the after_command has no time limit. The field needs an `after_command`.
+- The exit code of the after_command does not change the result of the job. Its output goes to the instance log.
+- The instance writes the exit code of the job to the log only after the after_command ends. Until then, `llm-lab jobs status` reports the job as running and does not destroy the instance.
+- If the container restarts while the after_command runs, the after_command does not start again.
 
 ## Code of a job
 
@@ -45,7 +55,7 @@ vastai search offers 'gpu_name=RTX_4090 num_gpus=1 reliability>=0.98 direct_port
 
 The query must hold `direct_port_count>=1` and `cuda_vers>=13`:
 
-- `direct_port_count>=1`: the container runs `sshd` on a port that Vast.ai maps to a public port. llm-lab uses that port for SSH and rsync.
+- `direct_port_count>=1`: the container runs `sshd` on a port that Vast.ai maps to a public port. llm-lab uses that port for SSH.
 - `cuda_vers>=13`: the images use CUDA 13.0, so the driver of the host must support CUDA 13.0 or newer.
 
 Other query fields:
@@ -63,7 +73,7 @@ Other query fields:
 ## Lifecycle
 
 1. `llm-lab jobs submit <manifest> --offer <offer ID>` rents the offer and records the job. If Vast.ai does not rent the offer, the job is aborted. Find a new offer and submit again.
-2. The job writes its exit code to the instance log. Run `llm-lab jobs status <name>` to record the result, download the artifacts directory and destroy the instance. If the download fails, the instance keeps running. If you do not run the command, the instance destroys itself after `ttl_seconds_after_finished`.
+2. The job writes its exit code to the instance log. When the job has an `after_command`, the instance writes the exit code after the after_command ends. Run `llm-lab jobs status <name>` to record the result and destroy the instance. If you do not run the command, the instance destroys itself after `ttl_seconds_after_finished`.
 3. `llm-lab jobs list`, `llm-lab jobs history <name>` and `llm-lab jobs sync` show and refresh the recorded jobs.
 
 ## Stopping a job and SSH access
@@ -71,9 +81,9 @@ Other query fields:
 Each job gets a throwaway SSH key pair and a throwaway host key when you submit it. The instance receives the public half of your key and the private half of its host key. Your machine keeps the private key and pins the host key under `.llm-lab/access/<job name>`, and llm-lab deletes them when the job finishes. The container runs `sshd` on port 2222, and Vast.ai maps that port to a public port, so the offer of a job must have direct ports.
 
 - `llm-lab jobs ssh <name>` opens a shell on the instance of a running job.
-- `llm-lab jobs destroy <name>` first downloads the artifacts directory of the job with rsync to `.llm-lab/downloads/<name>`, then destroys the instance. If the download fails, the instance keeps running. Add `--no-download` to destroy the instance at once.
+- `llm-lab jobs destroy <name>` destroys the instance at once. The after_command of the job does not run.
 
-Your machine needs `ssh` for `llm-lab jobs ssh` and `llm-lab jobs forward`, and `rsync` for the download of the artifacts directory.
+Your machine needs `ssh` for `llm-lab jobs ssh` and `llm-lab jobs forward`.
 
 ## Remote vLLM server
 
@@ -83,7 +93,7 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
 3. Run `llm-lab jobs forward <name>`. The command forwards `127.0.0.1:8000` on your machine to port 8000 on the instance until you press Ctrl+C. Use `--remote-port` and `--local-port` for other ports, or set `LLM_LAB_JOB_FORWARD_REMOTE_PORT` and `LLM_LAB_JOB_FORWARD_LOCAL_PORT` to change the defaults.
 4. Send requests to `http://127.0.0.1:8000/v1`. The requests fail until vLLM has loaded the model.
-5. Run `llm-lab jobs destroy <name> --no-download` when you do not need the server.
+5. Run `llm-lab jobs destroy <name>` when you do not need the server.
 
 When `max_lifetime_seconds` ends, the instance stops vLLM, the job reports the exit code 124, and the instance destroys itself after `ttl_seconds_after_finished`. The limit starts when the command starts, so it does not include the time that Vast.ai needs to pull the image.
 
@@ -144,8 +154,6 @@ The `llm-lab-trl` image holds TensorBoard, which reads the metrics from files on
 1. Run `trl` with `--report_to tensorboard`. The trainer writes the losses and the evaluation metrics to the directory `runs` in its output directory.
 2. Run `tensorboard --logdir <output directory>/runs --port 6006` in a shell from `llm-lab jobs ssh <name>`.
 3. Run `llm-lab jobs forward <name> --remote-port 6006 --local-port 6006`, and open `http://127.0.0.1:6006`.
-
-If the output directory is in the `artifacts_directory` of the job, llm-lab downloads the metric files with the result, and a local TensorBoard can read them after the instance is destroyed.
 
 ## Publishing
 

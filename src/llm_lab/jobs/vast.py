@@ -57,15 +57,41 @@ def label_job(job_name: str) -> str:
     return f"llm-lab-job-{job_name}"
 
 
-def build_job_command(spec: JobSpec, settings: Settings) -> str:
-    command = shlex.join(spec.command)
-    match spec.max_lifetime_seconds:
+def build_time_limited_command(command: Sequence[str], seconds: int | None, settings: Settings) -> str:
+    joined = shlex.join(command)
+    match seconds:
         case None:
-            return command
-        case int() as seconds:
-            return f"timeout -k {settings.job_stop_timeout_seconds} {seconds} sh -c {shlex.quote(command)}"
+            return joined
+        case int():
+            return f"timeout -k {settings.job_stop_timeout_seconds} {seconds} sh -c {shlex.quote(joined)}"
         case _:
-            assert_never(spec.max_lifetime_seconds)
+            assert_never(seconds)
+
+
+def build_job_script(spec: JobSpec, settings: Settings) -> str:
+    # The marker files keep the state across a restart of the container: the command and the after_command each
+    # start at most one time, and the exit code line repeats the stored exit code.
+    job = [
+        "if [ ! -e /llm-lab-job-exit-code ]; then",
+        build_time_limited_command(spec.command, spec.max_lifetime_seconds, settings),
+        'echo "$?" > /llm-lab-job-exit-code',
+        "fi",
+        "exit_code=$(cat /llm-lab-job-exit-code)",
+    ]
+    match spec.after_command:
+        case None:
+            after: list[str] = []
+        case tuple() as after_command:
+            after = [
+                "if [ ! -e /llm-lab-after-command-started ]; then",
+                "touch /llm-lab-after-command-started",
+                'LLM_LAB_JOB_EXIT_CODE="$exit_code" '
+                + build_time_limited_command(after_command, spec.after_command_timeout_seconds, settings),
+                "fi",
+            ]
+        case _:
+            assert_never(spec.after_command)
+    return "\n".join([*job, *after, 'echo "llm-lab-job-exit-code=$exit_code"'])
 
 
 def build_instance_request(
@@ -84,12 +110,7 @@ def build_instance_request(
             "-o 'AuthorizedKeysFile=/run/sshd/llm-lab-authorized-keys .ssh/authorized_keys' "
             "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password",
             "fi",
-            "if [ ! -e /llm-lab-job-done ]; then",
-            build_job_command(spec, settings),
-            "exit_code=$?",
-            "touch /llm-lab-job-done",
-            'echo "llm-lab-job-exit-code=$exit_code"',
-            "fi",
+            build_job_script(spec, settings),
             f"sleep {spec.ttl_seconds_after_finished}",
             'curl -fsS -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
             f'"{settings.vast_api_url}/v0/instances/$CONTAINER_ID/"',
