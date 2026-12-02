@@ -7,7 +7,7 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`:
 
 - The command-line tool `llm-lab` runs on your machine.
-- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`. `llm_lab.runtime.training` holds DPO training of a LoRA adapter from an experiment file. It needs no extra, because it runs the `trl` program of the `llm-lab-trl` image.
+- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`.
 
 The code of a job is not part of this repository. A job is a Python project of your own, in a directory or a repository of your own.
 
@@ -92,36 +92,6 @@ A notebook session is a job whose command is `jupyter-lab`. Each image holds Jup
 5. Run `llm-lab jobs destroy <name>` when you do not need the session.
 
 PyCharm and VS Code can also connect to the URL from step 3 as a remote Jupyter server. The notebook files then stay on your machine, and the cells run on the instance.
-
-## DPO training
-
-A DPO job trains a LoRA adapter on preference pairs with the `trl dpo` program of the `llm-lab-trl` image. The job is a project of your own that holds an experiment file.
-
-An experiment file is a YAML file with these sections:
-
-- `model`: the base model on the Hugging Face Hub, its optional `revision` and its `quantization` (`none`, `8bit` or `4bit`).
-- `dataset`: the source of the records. Its `kind` is `hub` for a Hub dataset, `bucket` for a file in a Hub bucket, or `local` for a file in the project.
-- `columns`: optional names of the columns that hold the prompt, the chosen answer and the rejected answer.
-- `adapter`: optional LoRA settings.
-- `loss`: optional DPO settings.
-- `optimization`: the learning rate, the number of epochs, the batch size and the `precision` (`bf16`, `fp16` or `fp32`).
-- `evaluation`: the fraction of the records that the training holds out, and the number of steps between two evaluations.
-- `output`: the directory on the instance that receives the result.
-
-`schemas/dpo.schema.json` is the JSON schema of an experiment file, and `llm-lab dpo schema` prints it. To let your IDE validate an experiment file, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/dpo.schema.json` on its first line. After you change the experiment model, run `llm-lab dpo schema > schemas/dpo.schema.json`.
-
-To run an experiment:
-
-1. Add `llm-lab-runtime` to the dependencies of the project. Training needs no extra.
-2. Put the experiment file in the package of the project, so that the wheel includes it. A `local` dataset file must be in the package too.
-3. Add a module to the project that calls `llm_lab.runtime.training.dpo.trainer.run_experiment_file` with the path of the experiment file.
-4. Write a job manifest with the `llm-lab-trl` image, a command that runs the module, and an `artifacts_directory` that is the `output.directory` of the experiment. List `HF_TOKEN` in `secret_environment` if the model, the dataset or the bucket is not public.
-5. Run `llm-lab jobs submit <manifest>`.
-6. Run `llm-lab jobs status <name>`. When the command has ended, llm-lab downloads the result to `.llm-lab/downloads/<name>` and then destroys the instance.
-
-The output directory holds the adapter, the two pair splits in `pairs`, and one checkpoint for each epoch. The file `trainer_state.json` of a checkpoint holds the training losses and the evaluation losses.
-
-With `output.upload`, the job uploads the output directory after the training. The `kind` is `hub` for a model repository, which the job creates if it does not exist, or `bucket` for a path in a Hub bucket that exists. The upload needs `HF_TOKEN` with write access.
 
 ## Setup
 
