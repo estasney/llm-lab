@@ -1,39 +1,24 @@
 import base64
 import json
-import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import keyring
 import pytest
-from alembic import command
-from alembic.autogenerate import compare_metadata
-from alembic.migration import MigrationContext
+import typer
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_private_key
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import Engine, select, text
-from sqlalchemy.orm import Session
 from typer.testing import CliRunner
 
 from llm_lab.cli import app
 from llm_lab.cli.jobs.deps import get_http_client
-from llm_lab.database import build_migration_config
 from llm_lab.errors import CommandError
-from llm_lab.jobs.access import JobAccessStore, SshEndpoint
+from llm_lab.jobs.access import JobAccessStore, SshEndpoint, build_ssh_config
 from llm_lab.jobs.orchestrator import JobOrchestrator
-from llm_lab.jobs.protocol import (
-    Aborted,
-    Failed,
-    JobRecord,
-    JobSpec,
-    Running,
-    Succeeded,
-)
-from llm_lab.jobs.tables import Base, JobTransitionRow
+from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec
 from llm_lab.jobs.vast import VastInstanceProvider
 from llm_lab.keyring_settings import SecretName
 from llm_lab.secrets import SettingsSecretSource
@@ -108,16 +93,6 @@ class FakeVast:
                 return httpx.Response(400)
 
 
-@dataclass
-class SteppingClock:
-    now: datetime = datetime(2026, 1, 1, tzinfo=UTC)
-
-    def read(self) -> datetime:
-        current = self.now
-        self.now += timedelta(seconds=5)
-        return current
-
-
 class MemoryKeyring(KeyringBackend):
     def __init__(self) -> None:
         super().__init__()
@@ -136,8 +111,6 @@ class MemoryKeyring(KeyringBackend):
 @dataclass
 class Workbench:
     vast: FakeVast
-    engine: Engine
-    provider: VastInstanceProvider
     orchestrator: JobOrchestrator
     sleeps: list[float]
     access: JobAccessStore
@@ -151,53 +124,23 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
     keyring.set_keyring(MemoryKeyring())
     keyring.set_password("llm-lab", "VAST_API_KEY", "secret-key")
     keyring.set_password("llm-lab", "HF_TOKEN", "hf-secret-value")
-    monkeypatch.setenv("LLM_LAB_JOB_DATABASE_PATH", str(tmp_path / "jobs.sqlite3"))
     monkeypatch.setenv("LLM_LAB_JOB_ACCESS_DIR", str(tmp_path / "access"))
     settings = Settings()
     access = JobAccessStore(settings)
-    engine = settings.database_engine
-    command.upgrade(build_migration_config(engine), "head")
-    session = Session(engine)
     provider = VastInstanceProvider(
         settings,
         httpx.Client(transport=httpx.MockTransport(vast.handle)),
         sleeps.append,
     )
-    yield Workbench(
-        vast,
-        engine,
-        provider,
-        JobOrchestrator(
-            settings,
-            provider,
-            session,
-            SettingsSecretSource(settings),
-            access,
-            SteppingClock().read,
-        ),
-        sleeps,
-        access,
-    )
-    session.close()
-    engine.dispose()
-    discard_cached_settings()
+    yield Workbench(vast, JobOrchestrator(settings, provider, SettingsSecretSource(settings), access), sleeps, access)
+    get_settings.cache_clear()
     keyring.set_keyring(previous_keyring)
 
 
-def discard_cached_settings() -> None:
-    get_settings().database_engine.dispose()
-    get_settings.cache_clear()
-
-
-def read_conditions(engine: Engine, name: str) -> list[str]:
-    with Session(engine) as session:
-        return list(
-            session.scalars(
-                select(JobTransitionRow.condition)
-                .where(JobTransitionRow.name == name)
-                .order_by(JobTransitionRow.sequence)
-            )
-        )
+def build_cli(vast: FakeVast) -> typer.Typer:
+    return app.with_dependency_overrides(
+        {get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(vast.handle))}
+    )
 
 
 def build_spec() -> JobSpec:
@@ -216,21 +159,23 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
     Arrange: a job spec that sets an environment variable, a secret and a command with an argument that contains a
         space.
     Act: submit the job with an offer ID.
-    Assert: the job is running on the instance of that offer, the only request to Vast.ai is the rent request of that
-        offer, no request waited for a retry, the rent request has the image, the disk, the label, the environment
-        with the secret value and the SSH keys, and a script that starts sshd, runs the quoted command one time,
-        stores and prints the exit code and then keeps the container up, and the record and the database have the
-        secret name but not the secret value.
+    Assert: the submission returns the instance of that offer, the requests to Vast.ai are the search for instances
+        with the label of the job and the rent request of that offer, no request waited for a retry, and the rent
+        request has the image, the disk, the label, the environment with the secret value and the SSH keys, and a
+        script that starts sshd, runs the quoted command one time, stores and prints the exit code and then keeps
+        the container up.
     """
-    record = workbench.orchestrator.submit(build_spec(), 11)
+    instance_id = workbench.orchestrator.submit(build_spec(), 11)
 
-    assert record.status == Running(submitted_at=datetime(2026, 1, 1, tzinfo=UTC), instance_id=9000)
-    assert workbench.orchestrator.read("train") == record
+    assert instance_id == 9000
     assert workbench.vast.rented_offers == [11]
     assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
     assert workbench.sleeps == []
-    assert [(request.method, request.url.path) for request in workbench.vast.requests] == [("PUT", "/api/v0/asks/11/")]
-    rent = json.loads(workbench.vast.requests[0].content)
+    assert [(request.method, request.url.path) for request in workbench.vast.requests] == [
+        ("GET", "/api/v1/instances/"),
+        ("PUT", "/api/v0/asks/11/"),
+    ]
+    rent = json.loads(workbench.vast.requests[-1].content)
     environment = rent.pop("env")
     assert environment.keys() == {
         "SEED",
@@ -268,316 +213,82 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
             "sleep infinity",
         ],
     }
-    assert "hf-secret-value" not in record.model_dump_json()
-    with workbench.engine.connect() as connection:
-        stored = "".join(connection.execute(text("SELECT record FROM job_transitions")).scalars())
-    assert '"secret_environment":["HF_TOKEN"]' in stored
-    assert "hf-secret-value" not in stored
 
 
-def test_each_database_connection_has_the_sqlite_pragmas(workbench: Workbench) -> None:
+def test_cli_reports_an_invalid_manifest_as_one_message(tmp_path: Path, workbench: Workbench) -> None:
     """
-    Arrange: the migrated job database of the workbench.
-    Act: open two connections and read the foreign_keys, journal_mode, synchronous and busy_timeout pragmas on each.
-    Assert: each connection has foreign keys on, the WAL journal mode, the NORMAL synchronous level and a busy timeout
-        of 5000 milliseconds.
-    """
-    with workbench.engine.connect() as first, workbench.engine.connect() as second:
-        for connection in (first, second):
-            pragmas = {
-                name: connection.execute(text(f"PRAGMA {name}")).scalar_one()
-                for name in ("foreign_keys", "journal_mode", "synchronous", "busy_timeout")
-            }
-            assert pragmas == {"foreign_keys": 1, "journal_mode": "wal", "synchronous": 1, "busy_timeout": 5000}
-
-
-def test_cli_reports_expected_errors_as_one_message(
-    tmp_path: Path, workbench: Workbench, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Arrange: a manifest file with a job name that is not valid and no command, and a second database file that has no
-        migrations.
-    Act: submit the manifest with the CLI, then list the jobs with the CLI on the second database file.
-    Assert: the submit command exits with code 1 and prints one error that names the manifest file and each field that
-        is not valid, and the list command exits with code 1 and prints one error that tells the user to upgrade
-        the database.
+    Arrange: a manifest file with a job name that is not valid and no command.
+    Act: submit the manifest with the CLI.
+    Assert: the command exits with code 1 and prints one error that names the manifest file and each field that is not
+        valid.
     """
     manifest = tmp_path / "job.yaml"
     manifest.write_text("name: Not/A/Name\nimage: busybox\n")
+
     invalid_manifest = CliRunner().invoke(
         app, ["jobs", "submit", str(manifest), "--offer", "11"], catch_exceptions=False
     )
-    monkeypatch.setenv("LLM_LAB_JOB_DATABASE_PATH", str(tmp_path / "new.sqlite3"))
-    discard_cached_settings()
-    old_schema = CliRunner().invoke(app, ["jobs", "list"], catch_exceptions=False)
 
     assert invalid_manifest.exit_code == 1
     assert invalid_manifest.output.startswith(f"Error: {manifest} is not a valid job manifest:\n  name: ")
     assert "  command: Field required\n" in invalid_manifest.output
-    assert (old_schema.exit_code, old_schema.output) == (
-        1,
-        "Error: The job database is not current. Run `llm-lab db upgrade`.\n",
-    )
 
 
-def test_cli_upgrade_reports_whether_it_applied_a_migration(
-    tmp_path: Path, workbench: Workbench, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Arrange: a database file that has no migrations.
-    Act: run the database upgrade command of the CLI two times.
-    Assert: the first run prints the revision that it migrated to, and the second run prints that the database is
-        already current.
-    """
-    monkeypatch.setenv("LLM_LAB_JOB_DATABASE_PATH", str(tmp_path / "new.sqlite3"))
-    discard_cached_settings()
-
-    first = CliRunner().invoke(app, ["db", "upgrade"], catch_exceptions=False)
-    second = CliRunner().invoke(app, ["db", "upgrade"], catch_exceptions=False)
-
-    assert first.output == "Migrated to c07ec0e5500d.\n"
-    assert second.output == "Already current.\n"
-
-
-def test_migrations_create_the_schema_of_the_models(workbench: Workbench) -> None:
-    """
-    Arrange: a database that the migrations upgraded to the head revision.
-    Act: compare the schema of the database with the metadata of the table models.
-    Assert: the comparison finds no differences.
-    """
-    with workbench.engine.connect() as connection:
-        assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
-
-
-def test_upgrade_deletes_the_placement_from_stored_job_specs(tmp_path: Path) -> None:
-    """
-    Arrange: a database at the first revision with a stored record whose job spec has a placement.
-    Act: upgrade the database to the head revision.
-    Assert: the stored record loads as a job record, and its spec is the spec without the placement.
-    """
-    engine = Settings(job_database_path=tmp_path / "old.sqlite3").database_engine
-    config = build_migration_config(engine)
-    command.upgrade(config, "9395d98d9cb4")
-    stored = {
-        "spec": build_spec().model_dump(mode="json") | {"placement": {"kind": "offer", "offer_id": 11}},
-        "status": {"condition": "pending", "submitted_at": "2026-01-01T00:00:00Z"},
-    }
-    with engine.begin() as connection:
-        connection.execute(
-            text("INSERT INTO job_transitions (name, condition, record) VALUES ('train', 'pending', :record)"),
-            {"record": json.dumps(stored)},
-        )
-
-    command.upgrade(config, "head")
-
-    with engine.connect() as connection:
-        record = JobRecord.model_validate_json(
-            connection.execute(text("SELECT record FROM job_transitions")).scalar_one()
-        )
-    engine.dispose()
-    assert record.spec == build_spec()
-
-
-def test_upgrade_deletes_the_project_and_the_code_digest_from_stored_job_records(tmp_path: Path) -> None:
-    """
-    Arrange: a database at the revision before the deletion of the project, with a stored record whose job spec has a
-        project and whose record has a code digest, and a stored record whose project and code digest are null.
-    Act: upgrade the database to the head revision.
-    Assert: each stored record loads as a job record, and its spec is the spec without the project.
-    """
-    engine = Settings(job_database_path=tmp_path / "old.sqlite3").database_engine
-    config = build_migration_config(engine)
-    command.upgrade(config, "96f74051d46e")
-    status = {"condition": "pending", "submitted_at": "2026-01-01T00:00:00Z"}
-    stored = [
-        {
-            "spec": build_spec().model_dump(mode="json") | {"project": "/work/train-job"},
-            "status": status,
-            "code_digest": "0a1b",
-        },
-        {"spec": build_spec().model_dump(mode="json") | {"project": None}, "status": status, "code_digest": None},
-    ]
-    with engine.begin() as connection:
-        connection.execute(
-            text("INSERT INTO job_transitions (name, condition, record) VALUES ('train', 'pending', :record)"),
-            [{"record": json.dumps(record)} for record in stored],
-        )
-
-    command.upgrade(config, "head")
-
-    with engine.connect() as connection:
-        records = [
-            JobRecord.model_validate_json(record)
-            for record in connection.execute(text("SELECT record FROM job_transitions")).scalars()
-        ]
-    engine.dispose()
-    assert [record.spec for record in records] == [build_spec(), build_spec()]
-
-
-def test_upgrade_deletes_the_artifacts_directory_from_stored_job_specs(tmp_path: Path) -> None:
-    """
-    Arrange: a database at the revision before the deletion of the artifacts directory, with a stored record whose job
-        spec has an artifacts directory, and a stored record whose artifacts directory is null.
-    Act: upgrade the database to the head revision.
-    Assert: each stored record loads as a job record, and its spec is the spec without the artifacts directory.
-    """
-    engine = Settings(job_database_path=tmp_path / "old.sqlite3").database_engine
-    config = build_migration_config(engine)
-    command.upgrade(config, "d5a6e3988e64")
-    status = {"condition": "pending", "submitted_at": "2026-01-01T00:00:00Z"}
-    stored = [
-        {
-            "spec": build_spec().model_dump(mode="json") | {"artifacts_directory": "/workspace/artifacts"},
-            "status": status,
-        },
-        {"spec": build_spec().model_dump(mode="json") | {"artifacts_directory": None}, "status": status},
-    ]
-    with engine.begin() as connection:
-        connection.execute(
-            text("INSERT INTO job_transitions (name, condition, record) VALUES ('train', 'pending', :record)"),
-            [{"record": json.dumps(record)} for record in stored],
-        )
-
-    command.upgrade(config, "head")
-
-    with engine.connect() as connection:
-        records = [
-            JobRecord.model_validate_json(record)
-            for record in connection.execute(text("SELECT record FROM job_transitions")).scalars()
-        ]
-    engine.dispose()
-    assert [record.spec for record in records] == [build_spec(), build_spec()]
-
-
-def test_upgrade_deletes_the_time_limits_and_the_time_to_live_from_stored_job_specs(tmp_path: Path) -> None:
-    """
-    Arrange: a database at the revision before the deletion of the time limits, with a stored record whose job spec
-        has a time to live, a maximum lifetime, an after_command and a time limit for the after_command, and a
-        stored record with a time to live whose time limits are null.
-    Act: upgrade the database to the head revision.
-    Assert: each stored record loads as a job record, and its spec is the spec without the time limits and the time
-        to live.
-    """
-    engine = Settings(job_database_path=tmp_path / "old.sqlite3").database_engine
-    config = build_migration_config(engine)
-    command.upgrade(config, "54e0efa8cb45")
-    status = {"condition": "pending", "submitted_at": "2026-01-01T00:00:00Z"}
-    with_after_command = build_spec().model_copy(update={"after_command": ("upload",)})
-    stored = [
-        {
-            "spec": with_after_command.model_dump(mode="json")
-            | {"ttl_seconds_after_finished": 600, "max_lifetime_seconds": 7200, "after_command_timeout_seconds": 900},
-            "status": status,
-        },
-        {
-            "spec": build_spec().model_dump(mode="json")
-            | {"ttl_seconds_after_finished": 600, "max_lifetime_seconds": None, "after_command_timeout_seconds": None},
-            "status": status,
-        },
-    ]
-    with engine.begin() as connection:
-        connection.execute(
-            text("INSERT INTO job_transitions (name, condition, record) VALUES ('train', 'pending', :record)"),
-            [{"record": json.dumps(record)} for record in stored],
-        )
-
-    command.upgrade(config, "head")
-
-    with engine.connect() as connection:
-        records = [
-            JobRecord.model_validate_json(record)
-            for record in connection.execute(text("SELECT record FROM job_transitions")).scalars()
-        ]
-    engine.dispose()
-    assert [record.spec for record in records] == [with_after_command, build_spec()]
-
-
-def test_sync_leaves_a_job_running_while_its_command_has_not_reported_an_exit_code(workbench: Workbench) -> None:
+def test_observe_reports_a_running_job_while_its_command_has_not_reported_an_exit_code(workbench: Workbench) -> None:
     """
     Arrange: a submitted job whose instance first has the status loading and then the status running, and whose log
         has no exit code.
-    Act: sync the job two times.
-    Assert: each sync returns the record of the submission, the instance is not destroyed, and the database has only
-        the pending and the running transitions.
+    Act: observe the job two times.
+    Assert: each observation reports the job as active on its instance, and the instance is live.
     """
     workbench.vast.log_text = "step 1\n"
-    submitted = workbench.orchestrator.submit(build_spec(), 11)
+    workbench.orchestrator.submit(build_spec(), 11)
 
-    assert workbench.orchestrator.sync("train") == submitted
-    assert workbench.orchestrator.sync("train") == submitted
+    assert workbench.orchestrator.observe("train") == Active(9000)
+    assert workbench.orchestrator.observe("train") == Active(9000)
     assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
-    assert read_conditions(workbench.engine, "train") == ["pending", "running"]
 
 
 @pytest.mark.parametrize(
-    ("log_text", "status_type"), [("llm-lab-job-exit-code=0\n", Succeeded), ("llm-lab-job-exit-code=3\n", Failed)]
+    ("log_text", "exit_code"), [("llm-lab-job-exit-code=0\n", 0), ("llm-lab-job-exit-code=3\n", 3)]
 )
-def test_sync_records_the_exit_code_and_destroys_the_instance(
-    workbench: Workbench, log_text: str, status_type: type[Succeeded | Failed]
+def test_observe_reports_the_exit_code_and_keeps_the_instance_and_the_keys(
+    workbench: Workbench, log_text: str, exit_code: int
 ) -> None:
     """
     Arrange: a submitted job whose instance is running and whose log has an exit code.
-    Act: sync the job.
-    Assert: the status of the job is succeeded for exit code 0 and failed for a different exit code, the stored record
-        is the same, the instance is destroyed, the database has the pending, the running and the final
-        transitions, and a second sync returns the same record.
+    Act: observe the job.
+    Assert: the observation has the exit code of the log, the instance is live, and the SSH keys of the job exist.
     """
     workbench.vast.log_text = log_text
     workbench.vast.actual_statuses = iter(["running"])
     workbench.orchestrator.submit(build_spec(), 11)
 
-    record = workbench.orchestrator.sync("train")
+    observation = workbench.orchestrator.observe("train")
 
-    assert isinstance(record.status, status_type)
-    assert workbench.orchestrator.read("train") == record
-    assert workbench.vast.live_instances == {}
-    assert read_conditions(workbench.engine, "train") == ["pending", "running", record.status.condition]
-    assert workbench.orchestrator.sync("train") == record
+    assert observation == Completed(9000, exit_code)
+    assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
+    assert (workbench.access.directory / "train").exists(), "Expected the SSH keys to stay until destroy."
 
 
-def test_sync_all_finishes_each_job_that_is_not_finished(workbench: Workbench) -> None:
+def test_observe_reports_a_job_without_an_instance(workbench: Workbench) -> None:
     """
-    Arrange: two submitted jobs whose instances are running and whose logs have the exit code 0.
-    Act: sync all jobs.
-    Assert: the result has the two jobs in the order of their names, each job succeeded, and no instance is live.
+    Arrange: a fake Vast.ai with no instance for the job name absent.
+    Act: observe the job with the name absent.
+    Assert: the observation reports that the job has no instance.
     """
-    workbench.vast.actual_statuses = iter(["running", "running"])
-    workbench.orchestrator.submit(build_spec(), 11)
-    workbench.orchestrator.submit(build_spec().model_copy(update={"name": "evaluate"}), 11)
-
-    records = workbench.orchestrator.sync_all()
-
-    assert [(record.spec.name, record.status.condition) for record in records] == [
-        ("evaluate", "succeeded"),
-        ("train", "succeeded"),
-    ]
-    assert workbench.vast.live_instances == {}
-
-
-def test_sync_records_a_job_as_aborted_when_its_instance_destroyed_itself(workbench: Workbench) -> None:
-    """
-    Arrange: a submitted job whose instance is not on Vast.ai.
-    Act: sync the job.
-    Assert: the job is aborted, and the reason says that the instance is missing.
-    """
-    workbench.orchestrator.submit(build_spec(), 11)
-    workbench.vast.live_instances.clear()
-
-    record = workbench.orchestrator.sync("train")
-
-    assert isinstance(record.status, Aborted)
-    assert "missing" in record.status.reason
+    assert workbench.orchestrator.observe("absent") == Absent()
 
 
 @pytest.mark.parametrize("request_logs_response", [None, httpx.Response(404)])
-def test_sync_records_a_job_as_aborted_and_destroys_the_instance_when_the_container_exited_without_an_exit_code(
+def test_observe_reports_a_halted_instance_when_the_container_exited_without_an_exit_code(
     workbench: Workbench, request_logs_response: httpx.Response | None
 ) -> None:
     """
     Arrange: a submitted job whose instance has the status exited, and whose log has no exit code or whose log request
         returns status 404.
-    Act: sync the job.
-    Assert: the job is aborted, the reason says that the instance exited, and the instance is destroyed.
+    Act: observe the job.
+    Assert: the observation reports the instance as exited, and the instance is live.
     """
     workbench.vast.actual_statuses = iter(["exited"])
     workbench.vast.log_text = "killed\n"
@@ -585,48 +296,42 @@ def test_sync_records_a_job_as_aborted_and_destroys_the_instance_when_the_contai
         workbench.vast.fail_before[("PUT", "request_logs")] = lambda: request_logs_response
     workbench.orchestrator.submit(build_spec(), 11)
 
-    record = workbench.orchestrator.sync("train")
-
-    assert isinstance(record.status, Aborted)
-    assert "exited" in record.status.reason
-    assert workbench.vast.live_instances == {}
+    assert workbench.orchestrator.observe("train") == Halted(9000, "exited")
+    assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
 
 
-def test_submit_records_a_job_as_aborted_when_the_offer_is_not_available(workbench: Workbench) -> None:
+def test_submit_raises_an_error_and_removes_the_keys_when_the_offer_is_not_available(workbench: Workbench) -> None:
     """
     Arrange: a fake Vast.ai whose offer is not available to rent.
     Act: submit a job with that offer ID.
-    Assert: the job is aborted with a reason that names the offer, the stored record is the same, no offer is rented,
-        and the database has the pending and the aborted transitions.
+    Assert: the submission raises an error that names the offer, no offer is rented, and the SSH keys of the job are
+        removed.
     """
     workbench.vast.unavailable_offers = {11}
 
-    record = workbench.orchestrator.submit(build_spec(), 11)
-
-    assert isinstance(record.status, Aborted)
-    assert record.status.reason == "offer 11 is not available to rent"
-    assert workbench.orchestrator.read("train") == record
-    assert workbench.vast.rented_offers == []
-    assert read_conditions(workbench.engine, "train") == ["pending", "aborted"]
-
-
-def test_submit_rejects_a_job_name_that_is_not_finished_and_accepts_it_after_the_job_finished(
-    workbench: Workbench,
-) -> None:
-    """
-    Arrange: a submitted job whose instance is running and whose log has the exit code 0.
-    Act: submit a job with the same name, then sync the first job and submit the job with the same name again.
-    Assert: the submission before the sync raises an error that says the job is not finished, and the submission after
-        the sync gives a running job on a second rented instance.
-    """
-    workbench.vast.actual_statuses = iter(["running"])
-    workbench.orchestrator.submit(build_spec(), 11)
-
-    with pytest.raises(CommandError, match="not finished"):
+    with pytest.raises(CommandError, match="Offer 11 is not available to rent"):
         workbench.orchestrator.submit(build_spec(), 11)
 
-    workbench.orchestrator.sync("train")
-    assert isinstance(workbench.orchestrator.submit(build_spec(), 11).status, Running)
+    assert workbench.vast.rented_offers == []
+    assert not (workbench.access.directory / "train").exists(), "Expected the SSH keys to be removed."
+
+
+def test_submit_rejects_a_job_name_that_has_an_instance_and_accepts_it_after_destroy(workbench: Workbench) -> None:
+    """
+    Arrange: a submitted job.
+    Act: submit a job with the same name, then destroy the job and submit the job with the same name again.
+    Assert: the submission before the destroy raises an error that names the destroy command and keeps the SSH keys
+        of the first submission, and the submission after the destroy rents a second instance.
+    """
+    workbench.orchestrator.submit(build_spec(), 11)
+    identity = (workbench.access.directory / "train" / "id_ed25519").read_text()
+
+    with pytest.raises(CommandError, match="`llm-lab jobs destroy train`"):
+        workbench.orchestrator.submit(build_spec(), 11)
+
+    assert (workbench.access.directory / "train" / "id_ed25519").read_text() == identity
+    workbench.orchestrator.destroy("train")
+    assert workbench.orchestrator.submit(build_spec(), 11) == 9001
     assert workbench.vast.rented_offers == [11, 11]
 
 
@@ -637,9 +342,9 @@ def raise_read_timeout() -> httpx.Response:
 def test_instance_is_destroyed_when_the_response_of_the_rent_request_is_lost(workbench: Workbench) -> None:
     """
     Arrange: a fake Vast.ai that creates the instance for a rent request and then raises a read timeout.
-    Act: submit a job, then sync the job.
+    Act: submit a job.
     Assert: the submission raises an error that says the request did not complete, the rented instance is destroyed,
-        and the sync records the job as aborted.
+        and the SSH keys of the job are removed.
     """
     workbench.vast.fail_before[("PUT", "asks")] = raise_read_timeout
 
@@ -648,24 +353,21 @@ def test_instance_is_destroyed_when_the_response_of_the_rent_request_is_lost(wor
 
     assert workbench.vast.rented_offers == [11]
     assert workbench.vast.live_instances == {}
-    record = workbench.orchestrator.sync("train")
-    assert isinstance(record.status, Aborted)
+    assert not (workbench.access.directory / "train").exists(), "Expected the SSH keys to be removed."
 
 
-def test_sync_keeps_the_job_running_when_observation_raises_an_error(workbench: Workbench) -> None:
+def test_observe_raises_an_error_and_keeps_the_instance_when_vast_returns_a_server_error(workbench: Workbench) -> None:
     """
     Arrange: a submitted job, and a fake Vast.ai that returns status 500 for each request for the instance.
-    Act: sync the job.
-    Assert: the sync raises an error that names the status 500, the stored record is the record of the submission, and
-        the instance is not destroyed.
+    Act: observe the job.
+    Assert: the observation raises an error that names the status 500, and the instance is live.
     """
-    submitted = workbench.orchestrator.submit(build_spec(), 11)
+    workbench.orchestrator.submit(build_spec(), 11)
     workbench.vast.fail_before[("GET", "instances")] = lambda: httpx.Response(500)
 
     with pytest.raises(CommandError, match="status 500"):
-        workbench.orchestrator.sync("train")
+        workbench.orchestrator.observe("train")
 
-    assert workbench.orchestrator.read("train") == submitted
     assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
 
 
@@ -673,8 +375,9 @@ def test_rate_limited_request_is_sent_again_after_a_delay(workbench: Workbench) 
     """
     Arrange: a submitted job, and a fake Vast.ai that returns status 429 two times for the request for the instance and
         then returns the status running.
-    Act: sync the job.
-    Assert: the job succeeded, and the provider waited 2 seconds and then 4 seconds before it sent the request again.
+    Act: observe the job.
+    Assert: the observation has the exit code 0, and the provider waited 2 seconds and then 4 seconds before it sent
+        the request again.
     """
     workbench.orchestrator.submit(build_spec(), 11)
     responses = iter([httpx.Response(429), httpx.Response(429)])
@@ -682,9 +385,7 @@ def test_rate_limited_request_is_sent_again_after_a_delay(workbench: Workbench) 
         next(responses, None) or httpx.Response(200, json={"instances": {"actual_status": "running"}})
     )
 
-    record = workbench.orchestrator.sync("train")
-
-    assert isinstance(record.status, Succeeded)
+    assert workbench.orchestrator.observe("train") == Completed(9000, 0)
     assert workbench.sleeps == [2, 4]
 
 
@@ -695,27 +396,24 @@ def test_rate_limited_request_is_sent_again_after_a_delay(workbench: Workbench) 
         httpx.Response(400, json={"success": False, "error": "invalid_args"}),
     ],
 )
-def test_abandon_destroys_each_instance_of_the_job_and_records_the_job_as_aborted(
+def test_destroy_destroys_each_instance_of_the_job_and_removes_the_keys(
     workbench: Workbench, missing_instance_response: httpx.Response
 ) -> None:
     """
     Arrange: a fake Vast.ai that returns an error for a delete request of an instance that is not live, a submitted
         job, a second instance with the label of the job, and an instance of a different job.
-    Act: abandon the job, then abandon the job a second time.
-    Assert: the job is aborted, the stored record is the same, only the instance of the different job is live, the SSH
-        keys of the job are removed, and the second abandon returns the same record.
+    Act: destroy the job, then destroy the job a second time.
+    Assert: the first destroy returns the two instances of the job, only the instance of the different job is live,
+        the SSH keys of the job are removed, and the second destroy returns no instance.
     """
     workbench.vast.missing_instance_response = missing_instance_response
     workbench.orchestrator.submit(build_spec(), 11)
     workbench.vast.live_instances |= {502: "llm-lab-job-train", 503: "llm-lab-job-other"}
 
-    record = workbench.orchestrator.abandon("train")
-
-    assert isinstance(record.status, Aborted)
-    assert workbench.orchestrator.read("train") == record
+    assert workbench.orchestrator.destroy("train") == [9000, 502]
     assert workbench.vast.live_instances == {503: "llm-lab-job-other"}
-    assert not (workbench.access.directory / "train").exists(), "Expected the throwaway keys to be removed."
-    assert workbench.orchestrator.abandon("train") == record
+    assert not (workbench.access.directory / "train").exists(), "Expected the SSH keys to be removed."
+    assert workbench.orchestrator.destroy("train") == []
 
 
 def test_settings_read_a_keyring_entry_only_for_a_field_with_the_annotation(workbench: Workbench) -> None:
@@ -749,17 +447,16 @@ def test_settings_prefer_an_environment_variable_to_a_keyring_entry(
 def test_cli_rejects_a_vast_command_when_the_api_key_has_no_keyring_entry(workbench: Workbench) -> None:
     """
     Arrange: a keyring without the entry for the API key.
-    Act: list the jobs with the CLI, then sync the jobs with the CLI.
-    Assert: the list command exits with code 0, and the sync command exits with code 1 and prints an error that tells
-        the user to set the API key.
+    Act: print the manifest schema with the CLI, then show the status of a job with the CLI.
+    Assert: the schema command exits with code 0, and the status command exits with code 1 and prints an error that
+        tells the user to set the API key.
     """
     keyring.delete_password("llm-lab", "VAST_API_KEY")
-    overridden = app
 
-    assert CliRunner().invoke(overridden, ["jobs", "list"], catch_exceptions=False).exit_code == 0
-    sync = CliRunner().invoke(overridden, ["jobs", "sync"], catch_exceptions=False)
-    assert sync.exit_code == 1
-    assert sync.output == "Error: The Vast.ai API key is not set. Run `llm-lab secrets set VAST_API_KEY`.\n"
+    assert CliRunner().invoke(app, ["jobs", "schema"], catch_exceptions=False).exit_code == 0
+    status = CliRunner().invoke(app, ["jobs", "status", "train"], catch_exceptions=False)
+    assert status.exit_code == 1
+    assert status.output == "Error: The Vast.ai API key is not set. Run `llm-lab secrets set VAST_API_KEY`.\n"
 
 
 def test_cli_prompts_for_the_job_name_and_the_manifest_when_they_are_omitted(
@@ -767,31 +464,23 @@ def test_cli_prompts_for_the_job_name_and_the_manifest_when_they_are_omitted(
 ) -> None:
     """
     Arrange: a submitted job.
-    Act: run the history command of the CLI without a job name and give the name at the prompt, then run the submit
+    Act: run the status command of the CLI without a job name and give the name at the prompt, then run the submit
         command without a manifest and give the path of a file that does not exist at the prompt.
-    Assert: the history command prompts for the job name and prints the two transitions of the job, and the submit
-        command prompts for the manifest file and exits with code 2 and an error that says the file does not exist.
+    Assert: the status command prompts for the job name on stderr and reports the instance of the job on stdout, and
+        the submit command prompts for the manifest file and exits with code 2 and an error that says the file does
+        not exist.
     """
     workbench.orchestrator.submit(build_spec(), 11)
+    cli = build_cli(workbench.vast)
 
-    history = CliRunner().invoke(app, ["jobs", "history"], input="train\n", catch_exceptions=False)
-    submit = CliRunner().invoke(app, ["jobs", "submit", "--offer", "11"], input=f"{tmp_path / 'absent.yaml'}\n")
+    status = CliRunner().invoke(cli, ["jobs", "status"], input="train\n", catch_exceptions=False)
+    submit = CliRunner().invoke(cli, ["jobs", "submit", "--offer", "11"], input=f"{tmp_path / 'absent.yaml'}\n")
 
-    assert "Job name: " in history.output
-    assert history.output.count('"condition":') == 2
+    assert status.stderr == "Job name:"
+    assert status.stdout.endswith("running instance=9000\n")
     assert "Manifest file: " in submit.output
     assert submit.exit_code == 2
     assert "does not exist" in submit.output
-
-
-def test_unknown_job_name_is_rejected(workbench: Workbench) -> None:
-    """
-    Arrange: a job database that has no job with the name absent.
-    Act: sync the job with the name absent.
-    Assert: the sync raises an error that names the job.
-    """
-    with pytest.raises(CommandError, match="absent"):
-        workbench.orchestrator.sync("absent")
 
 
 @pytest.mark.parametrize(
@@ -822,20 +511,22 @@ def test_invalid_manifest_is_rejected(change: dict[str, object]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("log_text", "status_exit_code"), [("llm-lab-job-exit-code=0\n", 0), ("llm-lab-job-exit-code=7\n", 1)]
+    ("log_text", "exit_code"), [("llm-lab-job-exit-code=0\n", 0), ("llm-lab-job-exit-code=7\n", 7)]
 )
-def test_cli_submits_a_manifest_file_and_reports_the_job_from_the_database(
-    tmp_path: Path, workbench: Workbench, log_text: str, status_exit_code: int
+def test_cli_submits_a_manifest_file_and_reports_what_vast_shows(
+    tmp_path: Path, workbench: Workbench, log_text: str, exit_code: int
 ) -> None:
     """
     Arrange: a manifest file of a job that uses the secret HF_TOKEN, a keyring without that secret, and a fake Vast.ai
         whose instance is running and whose log has an exit code.
-    Act: submit the manifest with the CLI, set the secret with the CLI, submit the manifest again, and then run the
-        list, status, sync and history commands of the CLI.
+    Act: submit the manifest with the CLI, set the secret with the CLI, submit the manifest two times, and then run
+        the status, destroy and status commands of the CLI.
     Assert: the first submission fails with an error that tells the user to set the secret and sends no request, the
         secrets command rejects a secret name that is not known, the secret value is not in the output and goes to
-        the rent request, the status command exits with code 0 for a succeeded job and code 1 for a failed job,
-        the history has the pending, the running and the final transitions, and no instance is live.
+        the rent request, the second submission prints only the instance ID to stdout, the third submission exits
+        with code 1, prints nothing to stdout and names the destroy command on stderr, the status command exits with
+        code 0 and prints the exit code of the command, the destroy command exits with code 0 and destroys the
+        instance, and the last status command exits with code 0 and prints that the job has no instance.
     """
     workbench.vast.log_text = log_text
     workbench.vast.actual_statuses = iter(["running"])
@@ -844,45 +535,37 @@ def test_cli_submits_a_manifest_file_and_reports_the_job_from_the_database(
         "name: train\nimage: ghcr.io/example/train:1\ncommand: [python, train.py]\ndisk_gb: 40\n"
         "secret_environment: [HF_TOKEN]\n"
     )
-    overridden = app.with_dependency_overrides(
-        {
-            get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(workbench.vast.handle)),
-        }
-    )
+    cli = build_cli(workbench.vast)
 
-    def invoke(*arguments: str) -> tuple[int, str]:
-        result = CliRunner().invoke(overridden, ["jobs", *arguments], catch_exceptions=False)
-        return result.exit_code, result.output
+    def invoke(*arguments: str) -> tuple[int, str, str]:
+        result = CliRunner().invoke(cli, ["jobs", *arguments], catch_exceptions=False)
+        return result.exit_code, result.stdout, result.stderr
 
     keyring.delete_password("llm-lab", "HF_TOKEN")
     assert invoke("submit", str(manifest), "--offer", "11") == (
         1,
+        "",
         "Error: The secret HF_TOKEN is not set. Run `llm-lab secrets set HF_TOKEN`.\n",
     )
     assert workbench.vast.requests == []
-    assert read_conditions(workbench.engine, "train") == []
-    assert CliRunner().invoke(overridden, ["secrets", "set", "WANDB_API_KEY"]).exit_code == 2
-    discard_cached_settings()
+    assert CliRunner().invoke(cli, ["secrets", "set", "WANDB_API_KEY"]).exit_code == 2
+    get_settings.cache_clear()
     result = CliRunner().invoke(
-        overridden, ["secrets", "set"], input="NOT_A_SECRET\nHF_TOKEN\nwandb-secret-value\nwandb-secret-value\n"
+        cli, ["secrets", "set"], input="NOT_A_SECRET\nHF_TOKEN\nwandb-secret-value\nwandb-secret-value\n"
     )
     assert result.exit_code == 0
     assert "wandb-secret-value" not in result.output
-    submit_code, submit_output = invoke("submit", str(manifest), "--offer", "11")
-    assert submit_code == 0
-    assert "wandb-secret-value" not in submit_output
+    assert invoke("submit", str(manifest), "--offer", "11") == (0, "9000\n", "")
     assert json.loads(workbench.vast.requests[-1].content)["env"]["HF_TOKEN"] == "wandb-secret-value"
-    assert invoke("list") == (0, "train\trunning\n")
-    status_code, status_output = invoke("status", "train")
-    condition = "succeeded" if status_exit_code == 0 else "failed"
-    assert status_code == status_exit_code
-    assert f'"condition": "{condition}"' in status_output
-    assert invoke("sync") == (0, f"train\t{condition}\n")
-    assert [line.split('"condition":"')[1].split('"')[0] for line in invoke("history", "train")[1].splitlines()] == [
-        "pending",
-        "running",
-        condition,
-    ]
+    assert invoke("submit", str(manifest), "--offer", "11") == (
+        1,
+        "",
+        "Error: Job train exists on Vast.ai. Instance IDs: 9000. "
+        "Run `llm-lab jobs destroy train` before you submit it again.\n",
+    )
+    assert invoke("status", "train") == (0, f"finished instance=9000 exit_code={exit_code}\n", "")
+    assert invoke("destroy", "train")[0] == 0
+    assert invoke("status", "train") == (0, "absent\n", "")
     assert workbench.vast.live_instances == {}
 
 
@@ -915,142 +598,135 @@ def test_instance_receives_the_public_half_of_the_local_identity_and_the_private
     assert actual == expected, f"Expected the identity, the pinned host key and the file mode {expected}, got {actual}."
 
 
-def test_throwaway_keys_are_removed_when_the_job_finishes_or_the_offer_is_not_available(workbench: Workbench) -> None:
+def test_ssh_config_quotes_the_key_paths_and_doubles_each_percent_sign() -> None:
     """
-    Arrange: a submitted job whose instance is running and whose log has the exit code 0.
-    Act: sync the job, then make the offer not available and submit the job again with that offer.
-    Assert: the SSH keys of the job are removed after the sync, and they are removed after the submission whose offer
-        is not available.
+    Arrange: an SSH endpoint and a key directory whose path has a space and a percent sign.
+    Act: build the SSH config block of the job.
+    Assert: the block has the host alias of the job, the endpoint, the root user, the two key files in double quotes
+        with each percent sign doubled, and strict host key checking against the pinned alias of the job.
+    """
+    config = build_ssh_config("train", SshEndpoint(host="203.0.113.5", port=41022), Path("/home/a b/100%/train"))
+
+    assert config == (
+        "Host train\n"
+        "  HostName 203.0.113.5\n"
+        "  Port 41022\n"
+        "  User root\n"
+        '  IdentityFile "/home/a b/100%%/train/id_ed25519"\n'
+        "  IdentitiesOnly yes\n"
+        '  UserKnownHostsFile "/home/a b/100%%/train/known_hosts"\n'
+        "  StrictHostKeyChecking yes\n"
+        "  HostKeyAlias llm-lab-train"
+    )
+
+
+def test_ssh_config_rejects_a_key_directory_with_a_double_quote() -> None:
+    """
+    Arrange: a key directory whose path has a double quote.
+    Act: build the SSH config block of the job.
+    Assert: the call raises an error that names the double quote.
+    """
+    with pytest.raises(CommandError, match="double quote"):
+        build_ssh_config("train", SshEndpoint(host="203.0.113.5", port=41022), Path('/home/a"b/train'))
+
+
+def test_cli_prints_only_the_ssh_config_block_of_the_job_to_stdout(
+    tmp_path: Path, workbench: Workbench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Arrange: a submitted job, a CLI that uses the fake Vast.ai, and settings with a relative access directory that
+        names the key directory of the job from the working directory.
+    Act: run the ssh-config command of the CLI.
+    Assert: the command exits with code 0, prints nothing to stderr, and prints to stdout only the config block with
+        the mapped port, the public address and the absolute paths of the key files of the job.
     """
     workbench.orchestrator.submit(build_spec(), 11)
-    workbench.vast.actual_statuses = iter(["running"])
-    workbench.orchestrator.sync("train")
-    finished_keys = (workbench.access.directory / "train").exists()
-    workbench.vast.unavailable_offers = {11}
-    workbench.orchestrator.submit(build_spec(), 11)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LLM_LAB_JOB_ACCESS_DIR", "access")
+    get_settings.cache_clear()
 
-    assert (finished_keys, (workbench.access.directory / "train").exists()) == (False, False)
+    result = CliRunner().invoke(build_cli(workbench.vast), ["jobs", "ssh-config", "train"], catch_exceptions=False)
+
+    directory = tmp_path.resolve() / "access" / "train"
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert result.stdout == (build_ssh_config("train", SshEndpoint(host="203.0.113.5", port=41022), directory) + "\n")
+    assert f'IdentityFile "{directory}/id_ed25519"' in result.stdout
 
 
-def test_ssh_endpoint_is_rejected_when_the_instance_does_not_map_the_ssh_port(workbench: Workbench) -> None:
-    """
-    Arrange: a submitted job whose instance maps only a port that is not the SSH port.
-    Act: find the SSH endpoint of the job.
-    Assert: the call raises an error that names the SSH port 2222.
-    """
-    workbench.orchestrator.submit(build_spec(), 11)
+def remove_the_instances(workbench: Workbench) -> None:
+    workbench.vast.live_instances.clear()
+
+
+def add_a_second_instance(workbench: Workbench) -> None:
+    workbench.vast.live_instances[502] = "llm-lab-job-train"
+
+
+def map_only_another_port(workbench: Workbench) -> None:
     workbench.vast.ports = {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "40080"}]}
 
-    with pytest.raises(CommandError, match="SSH port 2222"):
-        workbench.orchestrator.find_ssh_endpoint("train")
+
+def remove_the_keys(workbench: Workbench) -> None:
+    workbench.access.remove("train")
 
 
-def test_cli_opens_a_shell_with_the_throwaway_key_and_destroy_destroys_the_instance(
-    workbench: Workbench, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (remove_the_instances, "Error: Job train has no instance to connect to.\n"),
+        (
+            add_a_second_instance,
+            "Error: Job train has more than one instance. Instance IDs: 9000, 502. "
+            "Run `llm-lab jobs destroy train` to destroy them.\n",
+        ),
+        (map_only_another_port, "Error: Instance 9000 does not map the SSH port 2222 to a public port.\n"),
+        (remove_the_keys, "Error: No SSH key exists for job train in "),
+    ],
+)
+def test_cli_ssh_config_prints_nothing_to_stdout_after_a_failure(
+    workbench: Workbench, change: Callable[[Workbench], None], error: str
 ) -> None:
     """
-    Arrange: a submitted job, a replacement for os.execvp that records its arguments, and a CLI that uses the fake
-        Vast.ai.
-    Act: run the ssh command of the CLI, then run the destroy command of the CLI.
-    Assert: the ssh command exits with code 0 and runs ssh with the mapped port, the identity file, the known hosts
-        file, strict host key checking, the host key alias, the root user and the public address, and the destroy
-        command exits with code 1 and destroys the instance.
+    Arrange: a submitted job, and a change that removes its instance, adds a second instance with its label, maps only a
+        port that is not the SSH port, or removes its SSH keys.
+    Act: run the ssh-config command of the CLI.
+    Assert: the command exits with code 1, prints nothing to stdout, and prints the error to stderr.
     """
     workbench.orchestrator.submit(build_spec(), 11)
-    executed: list[list[str]] = []
+    change(workbench)
 
-    def record_execution(file: str, arguments: list[str]) -> None:
-        executed.append([file, *arguments])
+    result = CliRunner().invoke(build_cli(workbench.vast), ["jobs", "ssh-config", "train"], catch_exceptions=False)
 
-    monkeypatch.setattr(os, "execvp", record_execution)
-    overridden = app.with_dependency_overrides(
-        {get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(workbench.vast.handle))}
-    )
+    assert (result.exit_code, result.stdout) == (1, "")
+    assert result.stderr.startswith(error)
 
-    ssh = CliRunner().invoke(overridden, ["jobs", "ssh", "train"], catch_exceptions=False)
-    destroy = CliRunner().invoke(overridden, ["jobs", "destroy", "train"], catch_exceptions=False)
 
-    directory = workbench.access.directory / "train"
-    assert ssh.exit_code == 0
-    assert executed == [
-        [
-            "ssh",
-            "ssh",
-            "-p",
-            "41022",
-            "-i",
-            str(directory / "id_ed25519"),
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            f"UserKnownHostsFile={directory / 'known_hosts'}",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "HostKeyAlias=llm-lab-train",
-            "-l",
-            "root",
-            "203.0.113.5",
-        ]
-    ]
-    assert destroy.exit_code == 1, "Expected the exit code of an aborted job."
+def test_cli_destroy_destroys_the_instance_and_removes_the_keys(workbench: Workbench) -> None:
+    """
+    Arrange: a submitted job and a CLI that uses the fake Vast.ai.
+    Act: run the destroy command of the CLI two times.
+    Assert: each run exits with code 0 and prints nothing to stdout, the first run names the destroyed instance on
+        stderr, the second run says on stderr that the job has no instance, no instance is live, and the SSH keys of
+        the job are removed.
+    """
+    workbench.orchestrator.submit(build_spec(), 11)
+    cli = build_cli(workbench.vast)
+
+    first = CliRunner().invoke(cli, ["jobs", "destroy", "train"], catch_exceptions=False)
+    second = CliRunner().invoke(cli, ["jobs", "destroy", "train"], catch_exceptions=False)
+
+    assert (first.exit_code, first.stdout, first.stderr) == (0, "", "Destroyed the instances of job train: 9000.\n")
+    assert (second.exit_code, second.stdout, second.stderr) == (0, "", "Job train has no instance.\n")
     assert workbench.vast.live_instances == {}
+    assert not (workbench.access.directory / "train").exists(), "Expected the SSH keys to be removed."
 
 
-def test_cli_forwards_a_local_port_to_a_port_of_the_instance_through_the_job_ssh_command(
-    workbench: Workbench, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """
-    Arrange: a submitted job, a replacement for os.execvp that records its arguments, and a CLI that uses the fake
-        Vast.ai.
-    Act: run the forward command of the CLI with a local port and without a remote port.
-    Assert: the command exits with code 0, prints the local address, and runs the ssh command of the job without a
-        remote command, with a forward from the local port to the remote port of the settings that must succeed, and
-        with keepalive messages.
-    """
-    workbench.orchestrator.submit(build_spec(), 11)
-    executed: list[list[str]] = []
-
-    def record_execution(file: str, arguments: list[str]) -> None:
-        executed.append([file, *arguments])
-
-    monkeypatch.setattr(os, "execvp", record_execution)
-    overridden = app.with_dependency_overrides(
-        {get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(workbench.vast.handle))}
-    )
-
-    forward = CliRunner().invoke(
-        overridden,
-        ["jobs", "forward", "train", "--local-port", "8123"],
-        catch_exceptions=False,
-    )
-
-    *ssh, host = workbench.access.build_ssh_command("train", SshEndpoint(host="203.0.113.5", port=41022))
-    assert forward.exit_code == 0
-    assert "http://127.0.0.1:8123" in forward.output
-    assert executed == [
-        [
-            "ssh",
-            *ssh,
-            "-N",
-            "-L",
-            "127.0.0.1:8123:127.0.0.1:8000",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ServerAliveInterval=30",
-            host,
-        ]
-    ]
-
-
-def test_instance_runs_the_after_command_one_time_before_it_reports_the_exit_code(workbench: Workbench) -> None:
+def test_instance_reports_the_exit_code_before_it_runs_the_after_command_one_time(workbench: Workbench) -> None:
     """
     Arrange: a job spec with an after_command.
     Act: submit the job.
-    Assert: after the command, the script stores the exit code, runs the quoted after_command with the exit code in
-        LLM_LAB_JOB_EXIT_CODE, marks the after_command as started before it runs so that a restart does not run it
-        again, then prints the exit code and only then keeps the container up.
+    Assert: after the command, the script stores and prints the exit code, runs the quoted after_command with the exit
+        code in LLM_LAB_JOB_EXIT_CODE, marks the after_command as started before it runs so that a restart does not
+        run it again, prints the exit code again, and then keeps the container up.
     """
     spec = build_spec().model_copy(update={"after_command": ("sh", "-c", 'upload "$OUT"')})
 
@@ -1063,6 +739,7 @@ def test_instance_runs_the_after_command_one_time_before_it_reports_the_exit_cod
         'echo "$?" > /llm-lab-job-exit-code\n'
         "fi\n"
         "exit_code=$(cat /llm-lab-job-exit-code)\n"
+        'echo "llm-lab-job-exit-code=$exit_code"\n'
         "if [ ! -e /llm-lab-after-command-started ]; then\n"
         "touch /llm-lab-after-command-started\n"
         'LLM_LAB_JOB_EXIT_CODE="$exit_code" sh -c \'upload "$OUT"\'\n'

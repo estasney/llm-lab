@@ -1,5 +1,6 @@
 import shutil
 from dataclasses import dataclass
+from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
@@ -55,25 +56,35 @@ class JobAccessStore:
         if (self.directory / job_name).exists():
             shutil.rmtree(self.directory / job_name)
 
-    def build_ssh_command(self, job_name: str, endpoint: SshEndpoint) -> list[str]:
-        directory = self.directory / job_name
-        if not directory.exists():
-            raise CommandError(f"No SSH key exists for job {job_name}. Only a running job has one.")
-        return [
-            "ssh",
-            "-p",
-            str(endpoint.port),
-            "-i",
-            str(directory / "id_ed25519"),
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            f"UserKnownHostsFile={directory / 'known_hosts'}",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            f"HostKeyAlias=llm-lab-{job_name}",
-            "-l",
-            "root",
-            endpoint.host,
+    def find_key_directory(self, job_name: str) -> Path:
+        directory = (self.directory / job_name).resolve()
+        if not (directory / "id_ed25519").is_file() or not (directory / "known_hosts").is_file():
+            raise CommandError(
+                f"No SSH key exists for job {job_name} in {directory}. `llm-lab jobs submit` creates the key."
+            )
+        return directory
+
+
+def build_ssh_config(job_name: str, endpoint: SshEndpoint, key_directory: Path) -> str:
+    # ssh_config splits arguments at spaces unless they are in double quotes, and it expands % tokens in the two file
+    # options, so each path is quoted and each % is doubled. The format has no escape for a double quote.
+    if '"' in str(key_directory):
+        raise CommandError(
+            f"The SSH config format cannot hold the path {key_directory}, because it has a double quote."
+        )
+    identity_file, known_hosts_file = (
+        str(key_directory / name).replace("%", "%%") for name in ("id_ed25519", "known_hosts")
+    )
+    return "\n".join(
+        [
+            f"Host {job_name}",
+            f"  HostName {endpoint.host}",
+            f"  Port {endpoint.port}",
+            "  User root",
+            f'  IdentityFile "{identity_file}"',
+            "  IdentitiesOnly yes",
+            f'  UserKnownHostsFile "{known_hosts_file}"',
+            "  StrictHostKeyChecking yes",
+            f"  HostKeyAlias llm-lab-{job_name}",
         ]
+    )

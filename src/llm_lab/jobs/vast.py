@@ -59,13 +59,17 @@ def label_job(job_name: str) -> str:
 
 def build_job_script(spec: JobSpec) -> str:
     # The marker files keep the state across a restart of the container: the command and the after_command each
-    # start at most one time, and the exit code line repeats the stored exit code.
+    # start at most one time, and the exit code line repeats the stored exit code on each start. The line is written
+    # again after the after_command, because the output of the after_command can move the first line out of the log
+    # tail that llm-lab reads.
+    exit_code_line = 'echo "llm-lab-job-exit-code=$exit_code"'
     job = [
         "if [ ! -e /llm-lab-job-exit-code ]; then",
         shlex.join(spec.command),
         'echo "$?" > /llm-lab-job-exit-code',
         "fi",
         "exit_code=$(cat /llm-lab-job-exit-code)",
+        exit_code_line,
     ]
     match spec.after_command:
         case None:
@@ -76,10 +80,11 @@ def build_job_script(spec: JobSpec) -> str:
                 "touch /llm-lab-after-command-started",
                 f'LLM_LAB_JOB_EXIT_CODE="$exit_code" {shlex.join(after_command)}',
                 "fi",
+                exit_code_line,
             ]
         case _:
             assert_never(spec.after_command)
-    return "\n".join([*job, *after, 'echo "llm-lab-job-exit-code=$exit_code"'])
+    return "\n".join([*job, *after])
 
 
 def build_instance_request(
@@ -125,14 +130,14 @@ def read_exit_code(log_text: str) -> int | None:
     return int(reported[-1]) if reported else None
 
 
-def classify(actual_status: str | None, exit_code: int | None) -> Active | Completed | Halted:
+def classify(instance_id: int, actual_status: str | None, exit_code: int | None) -> Active | Completed | Halted:
     if exit_code is not None:
-        return Completed(exit_code)
+        return Completed(instance_id, exit_code)
     match actual_status:
         case "exited" | "offline" | "unknown":
-            return Halted(actual_status)
+            return Halted(instance_id, actual_status)
         case _:
-            return Active()
+            return Active(instance_id)
 
 
 class VastInstanceProvider:
@@ -146,25 +151,25 @@ class VastInstanceProvider:
 
     def rent_offer(
         self, offer_id: int, spec: JobSpec, secrets: Mapping[SecretName, SecretStr], access: InstanceAccess
-    ) -> int | None:
+    ) -> int:
         response = self.call_api(
             "PUT",
             f"/v0/asks/{offer_id}/",
             build_instance_request(spec, secrets, access, self.settings),
         )
         if response.status_code in {404, 410}:
-            return None
+            raise CommandError(f"Offer {offer_id} is not available to rent. Find a new offer and submit again.")
         self.require_success(response)
         return CreatedInstance.model_validate_json(response.content).new_contract
 
     def observe(self, instance_id: int) -> Active | Completed | Halted:
         response = self.call_api("GET", f"/v0/instances/{instance_id}/", None)
         if response.status_code == 404:
-            return Halted("missing")
+            return Halted(instance_id, "missing")
         self.require_success(response)
         view = InstanceEnvelope.model_validate_json(response.content).instances
         if view is None:
-            return Halted("missing")
+            return Halted(instance_id, "missing")
         match view.actual_status:
             case "running" | "exited" as actual_status:
                 requested = self.call_api(
@@ -173,11 +178,11 @@ class VastInstanceProvider:
                     {"tail": str(self.settings.vast_log_tail_lines)},
                 )
                 if actual_status == "exited" and requested.is_client_error:
-                    return Halted(actual_status)
+                    return Halted(instance_id, actual_status)
                 self.require_success(requested)
-                return classify(actual_status, self.download_reported_exit_code(requested))
+                return classify(instance_id, actual_status, self.download_reported_exit_code(requested))
             case _:
-                return classify(view.actual_status, None)
+                return classify(instance_id, view.actual_status, None)
 
     def find_ssh_endpoint(self, instance_id: int) -> SshEndpoint | None:
         response = self.call_api("GET", f"/v0/instances/{instance_id}/", None)

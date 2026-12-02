@@ -1,11 +1,9 @@
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from typing import Annotated
 
 import httpx
 
-from llm_lab.cli.db.deps import DatabaseSessionDep
 from llm_lab.dependencies import Depends
 from llm_lab.jobs.access import JobAccessStore
 from llm_lab.jobs.orchestrator import InstanceProvider, JobOrchestrator
@@ -37,19 +35,9 @@ type JobAccessStoreDep = Annotated[JobAccessStore, Depends(get_job_access_store)
 
 
 def get_job_orchestrator(
-    settings: SettingsDep,
-    provider: InstanceProviderDep,
-    session: DatabaseSessionDep,
-    access: JobAccessStoreDep,
+    settings: SettingsDep, provider: InstanceProviderDep, access: JobAccessStoreDep
 ) -> JobOrchestrator:
-    return JobOrchestrator(
-        settings,
-        provider,
-        session,
-        SettingsSecretSource(settings),
-        access,
-        lambda: datetime.now(UTC),
-    )
+    return JobOrchestrator(settings, provider, SettingsSecretSource(settings), access)
 
 
 type JobOrchestratorDep = Annotated[JobOrchestrator, Depends(get_job_orchestrator)]

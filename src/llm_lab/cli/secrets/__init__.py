@@ -13,7 +13,7 @@ app = DependentTyper(name="secrets", no_args_is_help=True, help="Manage keyring 
 
 
 def prompt_for_secret_name() -> SecretName:
-    return typer.prompt("Secret name", type=SecretName)
+    return typer.prompt("Secret name", type=SecretName, err=True)
 
 
 @app.command("set", help="Save a secret.")
@@ -39,4 +39,4 @@ def set_secret(
         raise CommandError(
             f"This computer has no keyring backend. Set the environment variable LLM_LAB_{name} instead."
         ) from error
-    typer.echo(f"Saved {name}.")
+    typer.echo(f"Saved {name}.", err=True)

@@ -1,21 +1,10 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
-from enum import StrEnum
-from typing import Annotated, Literal, Self, assert_never
+from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
 from llm_lab.keyring_settings import SecretName
-
-
-class JobCondition(StrEnum):
-    pending = "pending"
-    running = "running"
-    succeeded = "succeeded"
-    failed = "failed"
-    aborted = "aborted"
-
 
 type JobName = Annotated[str, Field(pattern=r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")]
 type EnvironmentName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
@@ -44,89 +33,25 @@ class JobSpec(BaseModel):
         return self
 
 
-class Pending(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    condition: Literal[JobCondition.pending] = JobCondition.pending
-    submitted_at: datetime
-
-
-class Running(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    condition: Literal[JobCondition.running] = JobCondition.running
-    submitted_at: datetime
-    instance_id: int
-
-
-class Succeeded(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    condition: Literal[JobCondition.succeeded] = JobCondition.succeeded
-    submitted_at: datetime
-    finished_at: datetime
-    instance_id: int
-
-
-class Failed(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    condition: Literal[JobCondition.failed] = JobCondition.failed
-    submitted_at: datetime
-    finished_at: datetime
-    instance_id: int
-    exit_code: int
-
-
-class Aborted(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    condition: Literal[JobCondition.aborted] = JobCondition.aborted
-    submitted_at: datetime
-    finished_at: datetime
-    reason: str
-
-
-class JobRecord(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    spec: JobSpec
-    status: Annotated[Pending | Running | Succeeded | Failed | Aborted, Field(discriminator="condition")]
-
-
+# The observations of a job: no instance has the label of the job, the command runs, the instance log reports the
+# exit code of the command, or the instance stopped or disappeared before its log reported an exit code.
 @dataclass(frozen=True)
-class Active:
+class Absent:
     pass
 
 
 @dataclass(frozen=True)
+class Active:
+    instance_id: int
+
+
+@dataclass(frozen=True)
 class Completed:
+    instance_id: int
     exit_code: int
 
 
 @dataclass(frozen=True)
 class Halted:
+    instance_id: int
     instance_state: str
-
-
-def conclude(running: Running, finished_at: datetime, outcome: Completed | Halted) -> Succeeded | Failed | Aborted:
-    match outcome:
-        case Completed(exit_code=0):
-            return Succeeded(
-                submitted_at=running.submitted_at, finished_at=finished_at, instance_id=running.instance_id
-            )
-        case Completed(exit_code=exit_code):
-            return Failed(
-                submitted_at=running.submitted_at,
-                finished_at=finished_at,
-                instance_id=running.instance_id,
-                exit_code=exit_code,
-            )
-        case Halted(instance_state=instance_state):
-            return Aborted(
-                submitted_at=running.submitted_at,
-                finished_at=finished_at,
-                reason=f"instance {running.instance_id} became {instance_state} before the command reported an exit code",
-            )
-        case _:
-            assert_never(outcome)
