@@ -44,8 +44,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 RUN /opt/vllm/bin/flashinfer download-kernels
 
-# The training environment is separate from vLLM, so that each of them keeps its own torch and transformers versions.
-# Only the trl program is on the PATH, because the two environments hold programs with the same names.
+# Only trl is on the PATH, because the two environments hold programs with the same names.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/trl \
  && uv pip install --python /opt/trl --torch-backend "${TORCH_BACKEND}" \
