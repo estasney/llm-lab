@@ -606,7 +606,7 @@ wheels = [
 
 [[package]]
 name = "llm-lab-runtime"
-version = "0.3.5"
+version = "0.3.6"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
