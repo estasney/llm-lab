@@ -1,51 +1,174 @@
 import json
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
-from pydantic import TypeAdapter
+from datasets import Dataset
 
-from llm_lab.runtime.training.dpo.trainer import run_experiment_file
+from llm_lab.runtime.training.dpo.experiment import read_experiment_file
+from llm_lab.runtime.training.dpo.trainer import build_trl_command, run_experiment_file
 
 
-@pytest.mark.model_training
-def test_experiment_file_trains_an_adapter_and_writes_the_evaluation_metrics(tmp_path: Path) -> None:
-    """
-    Arrange: a JSON Lines file with 10 preference pairs, and an experiment file that names the file, a tiny Qwen3
-        model from the Hub, one epoch with the batch size 2, an evaluation each 2 optimizer steps and an output
-        directory.
-    Act: run the experiment file.
-    Assert: the output directory holds the LoRA adapter weights and its config, and the metrics file holds a
-        training loss and an evaluation loss.
-    """
+def install_fake_trl(directory: Path, monkeypatch: pytest.MonkeyPatch, program: str) -> None:
+    executable = directory / "trl"
+    executable.write_text(f"#!{sys.executable}\n{textwrap.dedent(program)}")
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}:{Path(sys.executable).parent}")
+
+
+def write_experiment_file(directory: Path, output: Path, model: str = "{name: Qwen/Qwen3-8B}") -> Path:
     pairs = [
         {"prompt": f"What is {index} plus one?", "chosen": f"It is {index + 1}.", "rejected": "I do not know."}
         for index in range(10)
     ]
-    (tmp_path / "pairs.jsonl").write_text("".join(f"{json.dumps(pair)}\n" for pair in pairs))
-    output = tmp_path / "output"
-    file = tmp_path / "experiment.yaml"
+    (directory / "pairs.jsonl").write_text("".join(f"{json.dumps(pair)}\n" for pair in pairs))
+    file = directory / "experiment.yaml"
     file.write_text(
         f"""
-        model:
-          name: trl-internal-testing/tiny-Qwen3ForCausalLM
+        model: {model}
         dataset: {{kind: local, path: pairs.jsonl, format: jsonl}}
+        adapter:
+          rank: 8
+          alpha: 16
+          dropout: 0.1
+        loss:
+          beta: 0.2
         optimization:
-          learning_rate: 1.0e-4
-          epochs: 1
-          batch_size: 2
-          precision: fp32
+          learning_rate: 5.0e-6
+          epochs: 3
+          batch_size: 4
+          gradient_accumulation_steps: 2
+          max_length: 512
+          seed: 7
         evaluation:
           fraction: 0.2
-          every_steps: 2
+          every_steps: 50
         output:
           directory: {output}
         """
     )
+    return file
+
+
+def test_command_trains_a_lora_adapter_with_trl_dpo_from_the_fields_of_the_experiment(tmp_path: Path) -> None:
+    """
+    Arrange: an experiment with a model, LoRA settings, a beta, optimization settings, an evaluation each 50 steps
+        and an output directory, and a pairs directory.
+    Act: build the trl command.
+    Assert: the command is "trl dpo" with the model, the pairs directory as the dataset with the splits train and
+        test, the output directory, the LoRA settings, the beta, the optimization settings, bf16 on and fp16 off,
+        an evaluation each 50 steps, a checkpoint each epoch and no report target.
+    """
+    experiment = read_experiment_file(write_experiment_file(tmp_path, Path("/workspace/artifacts")))
+
+    actual = build_trl_command(experiment, Path("/workspace/artifacts/pairs"))
+
+    expected = [
+        "trl",
+        "dpo",
+        "--model_name_or_path",
+        "Qwen/Qwen3-8B",
+        "--dataset_name",
+        "/workspace/artifacts/pairs",
+        "--dataset_train_split",
+        "train",
+        "--dataset_test_split",
+        "test",
+        "--output_dir",
+        "/workspace/artifacts",
+        "--use_peft",
+        "--lora_r",
+        "8",
+        "--lora_alpha",
+        "16",
+        "--lora_dropout",
+        "0.1",
+        "--lora_target_modules",
+        "all-linear",
+        "--beta",
+        "0.2",
+        "--max_length",
+        "512",
+        "--learning_rate",
+        "5e-06",
+        "--num_train_epochs",
+        "3.0",
+        "--per_device_train_batch_size",
+        "4",
+        "--per_device_eval_batch_size",
+        "4",
+        "--gradient_accumulation_steps",
+        "2",
+        "--seed",
+        "7",
+        "--bf16",
+        "true",
+        "--fp16",
+        "false",
+        "--eval_strategy",
+        "steps",
+        "--eval_steps",
+        "50",
+        "--save_strategy",
+        "epoch",
+        "--report_to",
+        "none",
+    ]
+    assert actual == expected, f"Expected {expected}, got {actual}."
+
+
+def test_command_names_the_model_revision_of_the_experiment(tmp_path: Path) -> None:
+    """
+    Arrange: an experiment whose model has the revision v2.
+    Act: build the trl command.
+    Assert: the command has the model revision v2 directly after the model name.
+    """
+    file = write_experiment_file(tmp_path, Path("/workspace/artifacts"), "{name: Qwen/Qwen3-8B, revision: v2}")
+
+    actual = build_trl_command(read_experiment_file(file), Path("/workspace/artifacts/pairs"))
+
+    assert actual[2:6] == ["--model_name_or_path", "Qwen/Qwen3-8B", "--model_revision", "v2"], f"Got {actual[2:6]}."
+
+
+def test_run_writes_the_two_pair_splits_and_gives_their_directory_to_trl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Arrange: a fake trl program on the PATH that writes its arguments to a file, and an experiment file with 10
+        pairs and the evaluation fraction 0.2.
+    Act: run the experiment file.
+    Assert: the pairs directory in the output directory holds 8 training pairs and 2 evaluation pairs as Parquet
+        files, and the fake program received the trl command for the experiment and that directory.
+    """
+    arguments_file = tmp_path / "arguments.json"
+    install_fake_trl(
+        tmp_path, monkeypatch, f"import json, sys\nopen({str(arguments_file)!r}, 'w').write(json.dumps(sys.argv))"
+    )
+    output = tmp_path / "output"
+    file = write_experiment_file(tmp_path, output)
 
     run_experiment_file(file)
 
-    history = TypeAdapter(list[dict[str, float]]).validate_json((output / "metrics.json").read_text())
-    logged = {name for entry in history for name in entry}
-    assert (output / "adapter_model.safetensors").exists(), "Expected the adapter weights in the output directory."
-    assert (output / "adapter_config.json").exists(), "Expected the adapter config in the output directory."
-    assert {"train_loss", "eval_loss"} <= logged, f"Expected a training loss and an evaluation loss, got {logged}."
+    training = Dataset.from_parquet(str(output / "pairs" / "train.parquet"))
+    evaluation = Dataset.from_parquet(str(output / "pairs" / "test.parquet"))
+    received = json.loads(arguments_file.read_text())
+    expected = build_trl_command(read_experiment_file(file), output / "pairs")
+    assert (len(training), len(evaluation)) == (8, 2), f"Got {len(training)} and {len(evaluation)} pairs."
+    assert received[1:] == expected[1:], f"Expected the arguments {expected[1:]}, got {received[1:]}."
+
+
+def test_run_raises_when_trl_exits_with_an_error_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Arrange: a fake trl program on the PATH that exits with status 3, and an experiment file.
+    Act: run the experiment file.
+    Assert: the run raises a CalledProcessError with the return code 3.
+    """
+    install_fake_trl(tmp_path, monkeypatch, "raise SystemExit(3)")
+    file = write_experiment_file(tmp_path, tmp_path / "output")
+
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        run_experiment_file(file)
+
+    assert raised.value.returncode == 3, f"Expected the return code 3, got {raised.value.returncode}."

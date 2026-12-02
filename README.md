@@ -7,7 +7,7 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`:
 
 - The command-line tool `llm-lab` runs on your machine.
-- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`. `llm_lab.runtime.training` holds DPO training of a LoRA adapter from an experiment file. The trainer needs the extra `training`, and the experiment file and the dataset loading need no extra.
+- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`. `llm_lab.runtime.training` holds DPO training of a LoRA adapter from an experiment file. It needs no extra, because it runs the `trl` program of the base image.
 
 The code of a job is not part of this repository. A job is a Python project of your own, in a directory or a repository of your own.
 
@@ -91,7 +91,7 @@ Jobs rent only hosts whose driver supports CUDA 13.0 or newer, unless the placem
 
 ## Base image
 
-The base image holds the parts that change slowly: the CUDA toolkit, vLLM in `/opt/vllm`, uv, one Python version, `sshd` and `rsync`. It holds no llm-lab code and no job code.
+The base image holds the parts that change slowly: the CUDA toolkit, vLLM in `/opt/vllm`, the training stack (TRL, PEFT and bitsandbytes) in `/opt/trl`, uv, one Python version, `sshd` and `rsync`. It holds no llm-lab code and no job code.
 
 The Image workflow builds `docker/base/Dockerfile` and pushes it to `ghcr.io/estasney/llm-lab-base:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
 
@@ -108,6 +108,7 @@ The build args:
 - `PYTHON_VERSION`: the Python version, which uv installs.
 - `VLLM_VERSION`: the vLLM version.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
+- `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.
 
 ## Publishing
 

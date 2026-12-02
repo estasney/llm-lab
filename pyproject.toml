@@ -25,11 +25,6 @@ inference = [
     "openai>=3.60.0",
     "pregel-redux>=0.6.0",
 ]
-training = [
-    "peft>=0.22.0",
-    "torch>=2.9.0",
-    "trl>=1.19.0",
-]
 
 [project.scripts]
 llm-lab = "llm_lab.cli:app"
@@ -46,7 +41,7 @@ llm-lab-runtime = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "llm-lab-runtime[inference,training]",
+    "llm-lab-runtime[inference]",
     "ast-grep-cli>=0.51.2",
     "basedpyright>=1.40.2",
     "pytest>=9.1.1,<9.2",
@@ -58,8 +53,7 @@ dev = [
 minversion = "9.1"
 strict = true
 testpaths = ["tests"]
-addopts = ["-ra", "-m", "not model_training"]
-markers = ["model_training: the test trains a model, which downloads the model from the Hugging Face Hub"]
+addopts = ["-ra"]
 filterwarnings = ["error"]
 
 [tool.basedpyright]
