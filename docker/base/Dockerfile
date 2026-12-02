@@ -6,6 +6,7 @@ ARG TORCH_BACKEND=cu130
 ARG TRL_VERSION=1.19.0
 ARG PEFT_VERSION=0.22.0
 ARG BITSANDBYTES_VERSION=0.50.2
+ARG TENSORBOARD_VERSION=2.21.0
 
 FROM ${UV_IMAGE} AS uv
 
@@ -64,10 +65,12 @@ ARG TORCH_BACKEND
 ARG TRL_VERSION
 ARG PEFT_VERSION
 ARG BITSANDBYTES_VERSION
+ARG TENSORBOARD_VERSION
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/trl \
  && uv pip install --python /opt/trl --torch-backend "${TORCH_BACKEND}" \
-    "trl==${TRL_VERSION}" "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}"
+    "trl==${TRL_VERSION}" "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}" \
+    "tensorboard==${TENSORBOARD_VERSION}"
 
 ENV PATH=/opt/trl/bin:$PATH

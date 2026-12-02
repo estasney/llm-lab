@@ -124,7 +124,7 @@ Jobs rent only hosts whose driver supports CUDA 13.0 or newer, unless the placem
 `docker/base/Dockerfile` builds two images that hold the parts that change slowly. They hold no llm-lab code and no job code.
 
 - `llm-lab-vllm` holds vLLM in `/opt/vllm`.
-- `llm-lab-trl` holds the training stack (TRL, PEFT and bitsandbytes) in `/opt/trl`.
+- `llm-lab-trl` holds the training stack (TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/trl`.
 
 The two images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd` and `rsync`. The environment of each image is first on the `PATH`.
 
@@ -144,6 +144,17 @@ The build args:
 - `VLLM_VERSION`: the vLLM version.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
 - `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.
+- `TENSORBOARD_VERSION`: the TensorBoard version.
+
+### Training metrics
+
+The `llm-lab-trl` image holds TensorBoard, which reads the metrics from files on the instance and uses no external service.
+
+1. Run `trl` with `--report_to tensorboard`. The trainer writes the losses and the evaluation metrics to the directory `runs` in its output directory.
+2. Run `tensorboard --logdir <output directory>/runs --port 6006` in a shell from `llm-lab jobs ssh <name>`.
+3. Run `llm-lab jobs forward <name> --remote-port 6006 --local-port 6006`, and open `http://127.0.0.1:6006`.
+
+If the output directory is in the `artifacts_directory` of the job, llm-lab downloads the metric files with the result, and a local TensorBoard can read them after the instance is destroyed.
 
 ## Publishing
 
