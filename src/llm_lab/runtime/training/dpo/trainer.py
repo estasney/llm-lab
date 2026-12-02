@@ -2,9 +2,12 @@ import subprocess
 from pathlib import Path
 from typing import assert_never
 
+from huggingface_hub import HfApi
+
 from llm_lab.runtime.training.dpo.experiment import DpoExperiment, Precision, Quantization, read_experiment_file
 from llm_lab.runtime.training.dpo.pairs import PreferencePairs, split_pairs
 from llm_lab.runtime.training.records import load_records
+from llm_lab.runtime.training.upload import upload_output
 
 
 def build_trl_command(experiment: DpoExperiment, pairs_directory: Path) -> list[str]:
@@ -109,3 +112,4 @@ def run_experiment_file(file: Path) -> None:
     pairs_directory = Path(experiment.output.directory) / "pairs"
     write_pairs(pairs, pairs_directory)
     subprocess.run(build_trl_command(experiment, pairs_directory), check=True)
+    upload_output(experiment.output, HfApi())

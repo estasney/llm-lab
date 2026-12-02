@@ -109,7 +109,7 @@ To run an experiment:
 
 The output directory holds the adapter, the two pair splits in `pairs`, and one checkpoint for each epoch. The file `trainer_state.json` of a checkpoint holds the training losses and the evaluation losses.
 
-The experiment field `output.upload` has no effect yet.
+With `output.upload`, the job uploads the output directory after the training. The `kind` is `hub` for a model repository, which the job creates if it does not exist, or `bucket` for a path in a Hub bucket that exists. The upload needs `HF_TOKEN` with write access.
 
 ## Setup
 
