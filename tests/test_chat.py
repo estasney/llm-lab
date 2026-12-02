@@ -9,7 +9,7 @@ import pytest
 from openai import AsyncOpenAI
 from pydantic import JsonValue
 
-from llm_lab.runtime.chat import (
+from llm_lab.runtime.inference.chat import (
     AssistantMessage,
     ChatMessage,
     Completion,

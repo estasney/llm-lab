@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 import httpx
 
-from llm_lab.runtime.settings import RuntimeSettings
+from llm_lab.runtime.inference.settings import InferenceSettings
 
 
 def build_vllm_command(model: str, vllm_args: Sequence[str], port: int) -> list[str]:
@@ -20,7 +20,7 @@ def is_healthy(http: httpx.Client) -> bool:
 
 
 class VllmServer:
-    def __init__(self, settings: RuntimeSettings) -> None:
+    def __init__(self, settings: InferenceSettings) -> None:
         self.settings = settings
 
     def wait_until_ready(self, process: subprocess.Popen[bytes]) -> None:

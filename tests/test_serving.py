@@ -6,8 +6,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from llm_lab.runtime.serving import VllmServer, build_vllm_command
-from llm_lab.runtime.settings import RuntimeSettings
+from llm_lab.runtime.inference.serving import VllmServer, build_vllm_command
+from llm_lab.runtime.inference.settings import InferenceSettings
 
 
 def install_fake_vllm(directory: Path, monkeypatch: pytest.MonkeyPatch, program: str) -> None:
@@ -25,7 +25,7 @@ def find_free_port() -> int:
 
 def build_server(port: int, startup_timeout_seconds: float = 30) -> VllmServer:
     return VllmServer(
-        RuntimeSettings(
+        InferenceSettings(
             vllm_port=port,
             vllm_startup_timeout_seconds=startup_timeout_seconds,
             vllm_poll_seconds=0.05,
