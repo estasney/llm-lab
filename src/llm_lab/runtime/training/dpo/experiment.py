@@ -1,8 +1,10 @@
-from typing import Annotated, Literal
+from pathlib import Path
+from typing import Annotated, Literal, assert_never
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveFloat, PositiveInt
 
-from llm_lab.runtime.training.dataset import DatasetSource
+from llm_lab.runtime.training.dataset import BucketDataset, DatasetSource, HubDataset, LocalDataset
 from llm_lab.runtime.training.hub import HubRepositoryName
 from llm_lab.runtime.training.output import TrainingOutput
 
@@ -86,3 +88,14 @@ class DpoExperiment(BaseModel):
     optimization: Optimization
     evaluation: Evaluation
     output: TrainingOutput
+
+
+def read_experiment_file(file: Path) -> DpoExperiment:
+    experiment = DpoExperiment.model_validate(yaml.safe_load(file.read_text()))
+    match experiment.dataset:
+        case LocalDataset(path=path) as dataset:
+            return experiment.model_copy(update={"dataset": dataset.model_copy(update={"path": file.parent / path})})
+        case HubDataset() | BucketDataset():
+            return experiment
+        case _:
+            assert_never(experiment.dataset)
