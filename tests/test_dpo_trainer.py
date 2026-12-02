@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
 
+import pytest
 from pydantic import TypeAdapter
 
 from llm_lab.runtime.training.dpo.trainer import run_experiment_file
 
 
+@pytest.mark.model_training
 def test_experiment_file_trains_an_adapter_and_writes_the_evaluation_metrics(tmp_path: Path) -> None:
     """
     Arrange: a JSON Lines file with 10 preference pairs, and an experiment file that names the file, a tiny Qwen3

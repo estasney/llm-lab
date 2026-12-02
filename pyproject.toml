@@ -64,7 +64,8 @@ dev = [
 minversion = "9.1"
 strict = true
 testpaths = ["tests"]
-addopts = ["-ra"]
+addopts = ["-ra", "-m", "not model_training"]
+markers = ["model_training: the test trains a model, which downloads the model from the Hugging Face Hub"]
 filterwarnings = ["error"]
 
 [tool.basedpyright]
