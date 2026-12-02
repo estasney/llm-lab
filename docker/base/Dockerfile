@@ -6,21 +6,16 @@ ARG TORCH_BACKEND=cu130
 ARG TRL_VERSION=1.19.0
 ARG PEFT_VERSION=0.22.0
 ARG BITSANDBYTES_VERSION=0.50.2
+ARG TENSORBOARD_VERSION=2.21.0
 
 FROM ${UV_IMAGE} AS uv
 
-# vLLM compiles GPU kernels at runtime with nvcc, so the image keeps the CUDA toolkit.
-FROM ${CUDA_IMAGE}
+# The two images share the layers of this stage, so both use the CUDA devel image that vLLM needs.
+FROM ${CUDA_IMAGE} AS base
 ARG PYTHON_VERSION
-ARG VLLM_VERSION
-ARG TORCH_BACKEND
-ARG TRL_VERSION
-ARG PEFT_VERSION
-ARG BITSANDBYTES_VERSION
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    g++ libc6-dev libnuma-dev numactl \
     curl openssh-server rsync tmux neovim htop nvtop less procps iproute2 lsof jq ncdu tree git bash-completion \
  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
  && echo 'export LANG=C.UTF-8' > /etc/profile.d/llm-lab-locale.sh
@@ -31,11 +26,30 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON=${PYTHON_VERSION} \
     UV_PYTHON_DOWNLOADS=manual \
     UV_PYTHON_INSTALL_DIR=/opt/python \
-    UV_PYTHON_PREFERENCE=only-managed
+    UV_PYTHON_PREFERENCE=only-managed \
+    PYTHONUNBUFFERED=1 \
+    LANG=C.UTF-8 \
+    CUDA_HOME=/usr/local/cuda
 
 # A job installs its locked dependencies with uv when it starts, so the image keeps uv and one Python.
 COPY --from=uv /uv /uvx /bin/
 RUN uv python install "${PYTHON_VERSION}"
+
+COPY --chmod=755 docker/base/entrypoint.sh /usr/local/bin/llm-lab-entrypoint
+
+WORKDIR /workspace
+ENTRYPOINT ["llm-lab-entrypoint"]
+CMD ["bash"]
+
+FROM base AS vllm
+ARG VLLM_VERSION
+ARG TORCH_BACKEND
+
+# vLLM compiles GPU kernels at runtime with nvcc and g++.
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    g++ libc6-dev libnuma-dev numactl \
+ && rm -rf /var/lib/apt/lists/*
 
 # The vLLM environment is about 20 GB.
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -44,20 +58,19 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 RUN /opt/vllm/bin/flashinfer download-kernels
 
-# Only trl is on the PATH, because the two environments hold programs with the same names.
+ENV PATH=/opt/vllm/bin:$PATH
+
+FROM base AS trl
+ARG TORCH_BACKEND
+ARG TRL_VERSION
+ARG PEFT_VERSION
+ARG BITSANDBYTES_VERSION
+ARG TENSORBOARD_VERSION
+
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/trl \
  && uv pip install --python /opt/trl --torch-backend "${TORCH_BACKEND}" \
     "trl==${TRL_VERSION}" "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}" \
- && ln -s /opt/trl/bin/trl /usr/local/bin/trl
+    "tensorboard==${TENSORBOARD_VERSION}"
 
-COPY --chmod=755 docker/base/entrypoint.sh /usr/local/bin/llm-lab-entrypoint
-
-ENV PATH=/opt/vllm/bin:$PATH \
-    PYTHONUNBUFFERED=1 \
-    LANG=C.UTF-8 \
-    CUDA_HOME=/usr/local/cuda
-
-WORKDIR /workspace
-ENTRYPOINT ["llm-lab-entrypoint"]
-CMD ["bash"]
+ENV PATH=/opt/trl/bin:$PATH

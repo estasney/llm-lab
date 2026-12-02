@@ -15,11 +15,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  base:
+  image:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [vllm, trl]
     env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/llm-lab-base
+      IMAGE: ghcr.io/${{ github.repository_owner }}/llm-lab-${{ matrix.target }}
     steps:
       - name: Free runner disk for the image layers
         run: |
@@ -38,6 +42,7 @@ jobs:
         with:
           context: .
           file: docker/base/Dockerfile
+          target: ${{ matrix.target }}
           push: true
           tags: ${{ env.IMAGE }}:${{ github.sha }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}

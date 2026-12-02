@@ -7,7 +7,7 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`:
 
 - The command-line tool `llm-lab` runs on your machine.
-- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`. `llm_lab.runtime.training` holds DPO training of a LoRA adapter from an experiment file. It needs no extra, because it runs the `trl` program of the base image.
+- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`. `llm_lab.runtime.training` holds DPO training of a LoRA adapter from an experiment file. It needs no extra, because it runs the `trl` program of the `llm-lab-trl` image.
 
 The code of a job is not part of this repository. A job is a Python project of your own, in a directory or a repository of your own.
 
@@ -73,7 +73,7 @@ Each job gets a throwaway SSH key pair and a throwaway host key when you submit 
 
 A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only on the loopback interface of the instance, so the instance opens no public port for it. Your machine reaches it through an SSH port forward that uses the throwaway key and the pinned host key of the job.
 
-1. Write a manifest with a command such as `[vllm, serve, <model>, --host, 127.0.0.1, --port, "8000"]`, and set `max_lifetime_seconds`. The server does not end by itself, so the limit is the control that stops the cost when your machine is off.
+1. Write a manifest with the `llm-lab-vllm` image and a command such as `[vllm, serve, <model>, --host, 127.0.0.1, --port, "8000"]`, and set `max_lifetime_seconds`. The server does not end by itself, so the limit is the control that stops the cost when your machine is off.
 2. Run `llm-lab jobs submit <manifest>`.
 3. Run `llm-lab jobs forward <name>`. The command forwards `127.0.0.1:8000` on your machine to port 8000 on the instance until you press Ctrl+C. Use `--remote-port` and `--local-port` for other ports, or set `LLM_LAB_JOB_FORWARD_REMOTE_PORT` and `LLM_LAB_JOB_FORWARD_LOCAL_PORT` to change the defaults.
 4. Send requests to `http://127.0.0.1:8000/v1`. The requests fail until vLLM has loaded the model.
@@ -83,7 +83,7 @@ When `max_lifetime_seconds` ends, the instance stops vLLM, the job reports the e
 
 ## DPO training
 
-A DPO job trains a LoRA adapter on preference pairs with the `trl dpo` program of the base image. The job is a project of your own that holds an experiment file.
+A DPO job trains a LoRA adapter on preference pairs with the `trl dpo` program of the `llm-lab-trl` image. The job is a project of your own that holds an experiment file.
 
 An experiment file is a YAML file with these sections:
 
@@ -103,7 +103,7 @@ To run an experiment:
 1. Add `llm-lab-runtime` to the dependencies of the project. Training needs no extra.
 2. Put the experiment file in the package of the project, so that the wheel includes it. A `local` dataset file must be in the package too.
 3. Add a module to the project that calls `llm_lab.runtime.training.dpo.trainer.run_experiment_file` with the path of the experiment file.
-4. Write a job manifest with a base image that holds `/opt/trl`, a command that runs the module, and an `artifacts_directory` that is the `output.directory` of the experiment. List `HF_TOKEN` in `secret_environment` if the model, the dataset or the bucket is not public.
+4. Write a job manifest with the `llm-lab-trl` image, a command that runs the module, and an `artifacts_directory` that is the `output.directory` of the experiment. List `HF_TOKEN` in `secret_environment` if the model, the dataset or the bucket is not public.
 5. Run `llm-lab jobs submit <manifest>`.
 6. Run `llm-lab jobs status <name>`. When the command has ended, llm-lab downloads the result to `.llm-lab/downloads/<name>` and then destroys the instance.
 
@@ -119,16 +119,21 @@ With `output.upload`, the job uploads the output directory after the training. T
 
 Jobs rent only hosts whose driver supports CUDA 13.0 or newer, unless the placement sets another `min_cuda`.
 
-## Base image
+## Images
 
-The base image holds the parts that change slowly: the CUDA toolkit, vLLM in `/opt/vllm`, the training stack (TRL, PEFT and bitsandbytes) in `/opt/trl`, uv, one Python version, `sshd` and `rsync`. It holds no llm-lab code and no job code.
+`docker/base/Dockerfile` builds two images that hold the parts that change slowly. They hold no llm-lab code and no job code.
 
-The Image workflow builds `docker/base/Dockerfile` and pushes it to `ghcr.io/estasney/llm-lab-base:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
+- `llm-lab-vllm` holds vLLM in `/opt/vllm`.
+- `llm-lab-trl` holds the training stack (TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/trl`.
 
-To build the image yourself, run this from the repository root:
+The two images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd` and `rsync`. The environment of each image is first on the `PATH`.
+
+The Image workflow builds the targets `vllm` and `trl` and pushes them to `ghcr.io/estasney/llm-lab-vllm:<commit SHA>` and `ghcr.io/estasney/llm-lab-trl:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
+
+To build an image yourself, run this from the repository root with the target `vllm` or `trl`:
 
 ```sh
-docker build -f docker/base/Dockerfile -t <registry>/llm-lab-base:<tag> .
+docker build -f docker/base/Dockerfile --target <target> -t <registry>/llm-lab-<target>:<tag> .
 ```
 
 The build args:
@@ -139,6 +144,17 @@ The build args:
 - `VLLM_VERSION`: the vLLM version.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
 - `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.
+- `TENSORBOARD_VERSION`: the TensorBoard version.
+
+### Training metrics
+
+The `llm-lab-trl` image holds TensorBoard, which reads the metrics from files on the instance and uses no external service.
+
+1. Run `trl` with `--report_to tensorboard`. The trainer writes the losses and the evaluation metrics to the directory `runs` in its output directory.
+2. Run `tensorboard --logdir <output directory>/runs --port 6006` in a shell from `llm-lab jobs ssh <name>`.
+3. Run `llm-lab jobs forward <name> --remote-port 6006 --local-port 6006`, and open `http://127.0.0.1:6006`.
+
+If the output directory is in the `artifacts_directory` of the job, llm-lab downloads the metric files with the result, and a local TensorBoard can read them after the instance is destroyed.
 
 ## Publishing
 
