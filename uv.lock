@@ -519,7 +519,7 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-runtime = [
+inference = [
     { name = "openai" },
     { name = "pregel-redux" },
 ]
@@ -528,7 +528,7 @@ runtime = [
 dev = [
     { name = "ast-grep-cli" },
     { name = "basedpyright" },
-    { name = "llm-lab-runtime", extra = ["runtime"] },
+    { name = "llm-lab-runtime", extra = ["inference"] },
     { name = "pytest" },
     { name = "ruff" },
     { name = "types-pyyaml" },
@@ -540,8 +540,8 @@ requires-dist = [
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "keyring", specifier = ">=25.7.0" },
-    { name = "openai", marker = "extra == 'runtime'", specifier = ">=3.60.0" },
-    { name = "pregel-redux", marker = "extra == 'runtime'", specifier = ">=0.6.0" },
+    { name = "openai", marker = "extra == 'inference'", specifier = ">=3.60.0" },
+    { name = "pregel-redux", marker = "extra == 'inference'", specifier = ">=0.6.0" },
     { name = "pycountry", specifier = ">=26.2.16" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-extra-types", specifier = ">=2.11.1" },
@@ -551,13 +551,13 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.1.9" },
     { name = "typer", specifier = ">=0.29.2" },
 ]
-provides-extras = ["runtime"]
+provides-extras = ["inference"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "ast-grep-cli", specifier = ">=0.51.2" },
     { name = "basedpyright", specifier = ">=1.40.2" },
-    { name = "llm-lab-runtime", extras = ["runtime"], editable = "." },
+    { name = "llm-lab-runtime", extras = ["inference"], editable = "." },
     { name = "pytest", specifier = ">=9.1.1,<9.2" },
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },

@@ -4,7 +4,7 @@ from pydantic import Field, PositiveFloat, PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class RuntimeSettings(BaseSettings):
+class InferenceSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LLM_LAB_")
 
     vllm_port: PositiveInt = Field(
@@ -39,5 +39,5 @@ class RuntimeSettings(BaseSettings):
 
 
 @cache
-def get_runtime_settings() -> RuntimeSettings:
-    return RuntimeSettings()
+def get_inference_settings() -> InferenceSettings:
+    return InferenceSettings()

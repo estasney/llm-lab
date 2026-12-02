@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-runtime = [
+inference = [
     "openai>=3.60.0",
     "pregel-redux>=0.6.0",
 ]
@@ -39,7 +39,7 @@ llm-lab-runtime = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "llm-lab-runtime[runtime]",
+    "llm-lab-runtime[inference]",
     "ast-grep-cli>=0.51.2",
     "basedpyright>=1.40.2",
     "pytest>=9.1.1,<9.2",
