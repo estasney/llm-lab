@@ -4,10 +4,7 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 
 ## Package
 
-The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`:
-
-- The command-line tool `llm-lab` runs on your machine.
-- The package `llm_lab.runtime` holds code that jobs can use on the instance. `llm_lab.runtime.inference` holds vLLM serving and the chat model for graph nodes, and its dependencies are in the extra `inference`.
+The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`. The package holds the command-line tool `llm-lab`, which runs on your machine.
 
 The code of a job is not part of this repository. A job gets its code by itself. See [Code of a job](#code-of-a-job).
 
@@ -60,7 +57,7 @@ The values reach the instance as environment variables, and the instance runs on
 
 llm-lab does not copy code to the instance. The instance runs the command of the manifest as written. The image must hold the code of the job, or the command must download it.
 
-The llm-lab images hold `uv`, so the command can download and run code with uv, for example `uv run --no-project --with <wheel or URL> -- <command>`. uv installs the package and its dependencies before the command starts. If the job uses `llm_lab.runtime.inference`, the package must depend on `llm-lab-runtime[inference]`.
+The llm-lab images hold `uv`, so the command can download and run code with uv, for example `uv run --no-project --with <wheel or URL> -- <command>`. uv installs the package and its dependencies before the command starts.
 
 A change to the code of a job then needs no new image.
 
