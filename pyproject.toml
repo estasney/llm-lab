@@ -24,6 +24,11 @@ inference = [
     "pregel-redux>=0.6.0",
 ]
 
+training = [
+    "datasets>=5.2.0",
+    "huggingface-hub>=2.5.0",
+]
+
 [project.scripts]
 llm-lab = "llm_lab.cli:app"
 
@@ -39,7 +44,7 @@ llm-lab-runtime = { workspace = true }
 
 [dependency-groups]
 dev = [
-    "llm-lab-runtime[inference]",
+    "llm-lab-runtime[inference,training]",
     "ast-grep-cli>=0.51.2",
     "basedpyright>=1.40.2",
     "pytest>=9.1.1,<9.2",
