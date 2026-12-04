@@ -131,9 +131,9 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 
 ## Notebook session
 
-A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `TRL` in `llm-lab-trl`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
+A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm`, `TRL` in `llm-lab-trl` and `Unsloth` in `llm-lab-unsloth`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
 
-1. Write a manifest with one of the two images and the command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`. JupyterLab does not end by itself, so the instance runs and costs money until you run `llm-lab jobs destroy <name>`.
+1. Write a manifest with one of the images and the command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`. JupyterLab does not end by itself, so the instance runs and costs money until you run `llm-lab jobs destroy <name>`.
 2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
 3. Run `llm-lab jobs ssh-config <name> > <name>.ssh`.
 4. Run `jupyter-server list` in a shell from `ssh -F <name>.ssh <name>`. The command prints the URL of the server with its token.
@@ -151,18 +151,19 @@ The images use CUDA 13.0. Rent only offers whose driver supports CUDA 13.0 or ne
 
 ## Images
 
-`docker/base/Dockerfile` builds two images that hold the parts that change slowly. They hold no llm-lab code and no job code.
+`docker/base/Dockerfile` builds three images that hold the parts that change slowly. They hold no llm-lab code and no job code.
 
 - `llm-lab-vllm` holds vLLM in `/opt/vllm`.
 - `llm-lab-trl` holds the training stack (TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/trl`.
+- `llm-lab-unsloth` holds Unsloth, with the TRL, PEFT and bitsandbytes versions that Unsloth supports, and TensorBoard in `/opt/unsloth`. See [Unsloth training](#unsloth-training).
 
-The two images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
+The images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
 
-JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
+JupyterLab is a uv tool in `/opt/uv-tools`, apart from the environments of the images. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
 
-The Image workflow builds the targets `vllm` and `trl` and pushes them to `ghcr.io/estasney/llm-lab-vllm:<commit SHA>` and `ghcr.io/estasney/llm-lab-trl:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
+The Image workflow builds the targets `vllm`, `trl` and `unsloth` and pushes them to `ghcr.io/estasney/llm-lab-<target>:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
 
-To build an image yourself, run this from the repository root with the target `vllm` or `trl`:
+To build an image yourself, run this from the repository root with the target `vllm`, `trl` or `unsloth`:
 
 ```sh
 docker build -f docker/base/Dockerfile --target <target> -t <registry>/llm-lab-<target>:<tag> .
@@ -176,17 +177,26 @@ The build args:
 - `VLLM_VERSION`: the vLLM version.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
 - `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.
+- `UNSLOTH_VERSION`: the version of `unsloth` and `unsloth_zoo`. uv selects the TRL, transformers and PyTorch versions within the bounds of this version. Unsloth sets an upper bound on the TRL version, so the `llm-lab-unsloth` image can hold an older TRL than `llm-lab-trl`.
 - `TENSORBOARD_VERSION`: the TensorBoard version.
 - `JUPYTERLAB_VERSION` and `IPYKERNEL_VERSION`: the versions of JupyterLab and of the kernel package in each environment.
 
 ### Training metrics
 
-The `llm-lab-trl` image holds TensorBoard, which reads the metrics from files on the instance and uses no external service.
+The `llm-lab-trl` and `llm-lab-unsloth` images hold TensorBoard, which reads the metrics from files on the instance and uses no external service.
 
 1. Run `trl` with `--report_to tensorboard`. The trainer writes the losses and the evaluation metrics to the directory `runs` in its output directory.
 2. Run `llm-lab jobs ssh-config <name> > <name>.ssh`.
 3. Run `tensorboard --logdir <output directory>/runs --port 6006` in a shell from `ssh -F <name>.ssh <name>`.
 4. Run `ssh -F <name>.ssh -N -L 6006:127.0.0.1:6006 <name>`, and open `http://127.0.0.1:6006`.
+
+### Unsloth training
+
+Unsloth changes the model code and the TRL trainers when Python imports it. Thus a training script imports `unsloth` before `trl`, `transformers` and `peft`. Then `SFTTrainer`, `DPOTrainer` and the other TRL trainers use the Unsloth kernels.
+
+- Load the model with `unsloth.FastLanguageModel.from_pretrained`, and add the LoRA adapters with `FastLanguageModel.get_peft_model`.
+- Give the model and the tokenizer from Unsloth to the TRL trainer with its usual config, such as `SFTConfig` or `DPOConfig`.
+- Unsloth writes the code that it compiles to the directory `unsloth_compiled_cache` in the working directory.
 
 ## Publishing
 

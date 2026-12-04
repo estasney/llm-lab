@@ -7,6 +7,7 @@ ARG TRL_VERSION=1.19.0
 ARG PEFT_VERSION=0.22.0
 ARG BITSANDBYTES_VERSION=0.50.2
 ARG TENSORBOARD_VERSION=2.21.0
+ARG UNSLOTH_VERSION=2026.12.1
 ARG JUPYTERLAB_VERSION=4.6.6
 ARG IPYKERNEL_VERSION=7.4.0
 
@@ -93,3 +94,25 @@ RUN /opt/trl/bin/python -m ipykernel install --prefix /usr/local --name trl --di
     --env VIRTUAL_ENV /opt/trl
 
 ENV PATH=/opt/trl/bin:$PATH
+
+FROM base AS unsloth
+ARG TORCH_BACKEND
+ARG UNSLOTH_VERSION
+ARG PEFT_VERSION
+ARG BITSANDBYTES_VERSION
+ARG TENSORBOARD_VERSION
+ARG IPYKERNEL_VERSION
+
+# Unsloth has its own environment, because it sets an upper bound on the TRL and transformers versions.
+# Unsloth and unsloth_zoo use the same version, and uv takes TRL, transformers and PyTorch from their bounds.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv venv /opt/unsloth \
+ && uv pip install --python /opt/unsloth --torch-backend "${TORCH_BACKEND}" \
+    "unsloth==${UNSLOTH_VERSION}" "unsloth_zoo==${UNSLOTH_VERSION}" \
+    "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}" \
+    "tensorboard==${TENSORBOARD_VERSION}" "ipykernel==${IPYKERNEL_VERSION}"
+
+RUN /opt/unsloth/bin/python -m ipykernel install --prefix /usr/local --name unsloth --display-name Unsloth \
+    --env VIRTUAL_ENV /opt/unsloth
+
+ENV PATH=/opt/unsloth/bin:$PATH
