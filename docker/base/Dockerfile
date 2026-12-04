@@ -3,7 +3,8 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80
 ARG PYTHON_VERSION=3.12
 ARG VLLM_VERSION=0.33.0
 ARG TORCH_BACKEND=cu130
-ARG TRL_VERSION=1.19.0
+ARG UNSLOTH_VERSION=2026.12.1
+ARG TRL_VERSION=1.15.0
 ARG PEFT_VERSION=0.22.0
 ARG BITSANDBYTES_VERSION=0.50.2
 ARG TENSORBOARD_VERSION=2.21.0
@@ -75,8 +76,9 @@ RUN /opt/vllm/bin/python -m ipykernel install --prefix /usr/local --name vllm --
 
 ENV PATH=/opt/vllm/bin:$PATH
 
-FROM base AS trl
+FROM base AS unsloth
 ARG TORCH_BACKEND
+ARG UNSLOTH_VERSION
 ARG TRL_VERSION
 ARG PEFT_VERSION
 ARG BITSANDBYTES_VERSION
@@ -84,12 +86,12 @@ ARG TENSORBOARD_VERSION
 ARG IPYKERNEL_VERSION
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv venv /opt/trl \
- && uv pip install --python /opt/trl --torch-backend "${TORCH_BACKEND}" \
-    "trl==${TRL_VERSION}" "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}" \
+    uv venv /opt/unsloth \
+ && uv pip install --python /opt/unsloth --torch-backend "${TORCH_BACKEND}" \
+    "unsloth==${UNSLOTH_VERSION}" "unsloth_zoo==${UNSLOTH_VERSION}" "trl==${TRL_VERSION}" "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}" \
     "tensorboard==${TENSORBOARD_VERSION}" "ipykernel==${IPYKERNEL_VERSION}"
 
-RUN /opt/trl/bin/python -m ipykernel install --prefix /usr/local --name trl --display-name TRL \
-    --env VIRTUAL_ENV /opt/trl
+RUN /opt/unsloth/bin/python -m ipykernel install --prefix /usr/local --name unsloth --display-name Unsloth \
+    --env VIRTUAL_ENV /opt/unsloth
 
-ENV PATH=/opt/trl/bin:$PATH
+ENV PATH=/opt/unsloth/bin:$PATH

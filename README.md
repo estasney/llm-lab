@@ -131,7 +131,7 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 
 ## Notebook session
 
-A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `TRL` in `llm-lab-trl`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
+A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `Unsloth` in `llm-lab-unsloth`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
 
 1. Write a manifest with one of the two images and the command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`. JupyterLab does not end by itself, so the instance runs and costs money until you run `llm-lab jobs destroy <name>`.
 2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
@@ -154,15 +154,15 @@ The images use CUDA 13.0. Rent only offers whose driver supports CUDA 13.0 or ne
 `docker/base/Dockerfile` builds two images that hold the parts that change slowly. They hold no llm-lab code and no job code.
 
 - `llm-lab-vllm` holds vLLM in `/opt/vllm`.
-- `llm-lab-trl` holds the training stack (TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/trl`.
+- `llm-lab-unsloth` holds the training stack (Unsloth, TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/unsloth`.
 
 The two images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
 
 JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
 
-The Image workflow builds the targets `vllm` and `trl` and pushes them to `ghcr.io/estasney/llm-lab-vllm:<commit SHA>` and `ghcr.io/estasney/llm-lab-trl:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
+The Image workflow builds the targets `vllm` and `unsloth` and pushes them to `ghcr.io/estasney/llm-lab-vllm:<commit SHA>` and `ghcr.io/estasney/llm-lab-unsloth:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
 
-To build an image yourself, run this from the repository root with the target `vllm` or `trl`:
+To build an image yourself, run this from the repository root with the target `vllm` or `unsloth`:
 
 ```sh
 docker build -f docker/base/Dockerfile --target <target> -t <registry>/llm-lab-<target>:<tag> .
@@ -175,18 +175,25 @@ The build args:
 - `PYTHON_VERSION`: the Python version, which uv installs.
 - `VLLM_VERSION`: the vLLM version.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
+- `UNSLOTH_VERSION`: `unsloth` and `unsloth_zoo`. `TRL_VERSION` must fit its bound.
 - `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.
 - `TENSORBOARD_VERSION`: the TensorBoard version.
 - `JUPYTERLAB_VERSION` and `IPYKERNEL_VERSION`: the versions of JupyterLab and of the kernel package in each environment.
 
 ### Training metrics
 
-The `llm-lab-trl` image holds TensorBoard, which reads the metrics from files on the instance and uses no external service.
+The `llm-lab-unsloth` image holds TensorBoard, which reads the metrics from files on the instance and uses no external service.
 
-1. Run `trl` with `--report_to tensorboard`. The trainer writes the losses and the evaluation metrics to the directory `runs` in its output directory.
+1. Set `report_to="tensorboard"` in the trainer config. The trainer writes the losses and the evaluation metrics to the directory `runs` in its output directory.
 2. Run `llm-lab jobs ssh-config <name> > <name>.ssh`.
 3. Run `tensorboard --logdir <output directory>/runs --port 6006` in a shell from `ssh -F <name>.ssh <name>`.
 4. Run `ssh -F <name>.ssh -N -L 6006:127.0.0.1:6006 <name>`, and open `http://127.0.0.1:6006`.
+
+### Unsloth training
+
+- `import unsloth` before `trl`, `transformers`, `peft`. TRL trainers (`SFTTrainer`, `DPOTrainer`) then use Unsloth.
+- Model: `FastLanguageModel.from_pretrained`. LoRA: `FastLanguageModel.get_peft_model`.
+- Compiled code goes to `unsloth_compiled_cache` in working dir.
 
 ## Publishing
 
