@@ -1,33 +1,32 @@
 # llm-lab
 
-Run jobs on rented Vast.ai GPUs. Job = Docker image + optional command. Your code does serving, download, upload.
+llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A job needs only a Docker image. You copy your code to the instance over SSH and run it there, or the manifest gives a command that the instance runs. All other steps, such as model serving, input download and output upload, are code of the job.
 
 ## Package
 
-PyPI name `llm-lab-runtime`. Import `llm_lab`. CLI `llm-lab`, runs on your machine. Job code not in repo.
+The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`. The package holds the command-line tool `llm-lab`, which runs on your machine.
 
-## Setup
-
-1. `uv tool install llm-lab-runtime`, or `uv sync` in clone.
-2. `llm-lab secrets set VAST_API_KEY`. Only secret llm-lab keeps.
+The code of a job is not part of this repository. See [Code of a job](#code-of-a-job).
 
 ## Job manifest
 
-YAML fields:
+A job manifest is a YAML file with these fields:
 
-- `name`: job name.
-- `image`: Docker image.
-- `command`: optional. None = `sshd` only, wait.
-- `environment`: optional env vars.
-- `secret_environment`: optional env vars read on your machine. See [Job secrets](#job-secrets).
-- `disk_gb`: disk size.
-- `after_command`: optional, needs `command`. See [After command](#after-command).
+- `name`: the job name.
+- `image`: the Docker image.
+- `command`: an optional command and its arguments. Without a command, the instance starts `sshd` and waits.
+- `environment`: optional environment variables.
+- `secret_environment`: optional environment variables whose values llm-lab reads on your machine. See [Job secrets](#job-secrets).
+- `disk_gb`: the disk size.
+- `after_command`: an optional command that runs on the instance after the command ends. It needs a `command`. See [Command after the job](#command-after-the-job).
 
-Offer ID not in manifest. Pass to `llm-lab jobs submit`. Offer ID expire fast.
+The manifest does not select the machine. You give a Vast.ai offer ID to `llm-lab jobs submit`. An offer ID is valid only for a short time, so it is not a field of the manifest.
 
-Schema: `schemas/job.schema.json`. IDE: first line `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/job.schema.json`, or `llm-lab jobs schema` to local file. Change manifest model → run `llm-lab jobs schema > schemas/job.schema.json`. Test fail if stale.
+`schemas/job.schema.json` is the JSON schema of a manifest. To let your IDE validate a manifest, put `# yaml-language-server: $schema=https://raw.githubusercontent.com/estasney/llm-lab/main/schemas/job.schema.json` on the first line of the manifest, or write the schema to a local file with `llm-lab jobs schema`. After you change the manifest model, run `llm-lab jobs schema > schemas/job.schema.json`. A test fails when the file is out of date.
 
 ### Job secrets
+
+`secret_environment` maps each variable on the instance to a source on your machine:
 
 ```yaml
 secret_environment:
@@ -37,75 +36,77 @@ secret_environment:
     env: WANDB_API_KEY
 ```
 
-- `keyring`: read keyring entry. Set with `keyring set <service> <username>`.
-- `env`: read env var of shell running `submit`.
+- `keyring`: llm-lab reads the keyring entry with this service and username. The `keyring` program sets an entry: `keyring set <service> <username>`.
+- `env`: llm-lab reads this environment variable of the shell that runs `llm-lab jobs submit`.
 
-llm-lab store no job secret. Missing or empty value → fail before Vast.ai call. Values go to machine you not control. Use narrow, short-life tokens.
+llm-lab stores no job secret. `llm-lab jobs submit` reads only the secrets that the manifest names. If a value is missing or empty, the command fails before it sends a request to Vast.ai.
 
-### After command
+The values reach the instance as environment variables, and the instance runs on a machine that you do not control. Use tokens with a narrow scope and a short lifetime.
 
-Runs once on instance after `command` ends, any exit code. Runs when your machine off. Use: upload results.
+### Command after the job
 
-- `LLM_LAB_JOB_EXIT_CODE` = exit code of command. Gets `environment` and `secret_environment`.
-- No time limit. Want one → `timeout` in your command. After command still runs.
-- Its exit code not change job result. Output → instance log.
-- Container restart during after command → no rerun.
-- Kill own instance: call Vast.ai API. Vast.ai sets `CONTAINER_ID`, `CONTAINER_API_KEY`.
+`after_command` is a command that the instance runs one time after the command ends. It runs when the command exits with code 0 and when it exits with another code. It runs on the instance, so it also runs when your machine is off. A typical use is an upload of the results to a bucket or another storage.
 
-## Job code
+- The variable `LLM_LAB_JOB_EXIT_CODE` holds the exit code of the command. The after_command also gets the `environment` and `secret_environment` of the job.
+- llm-lab sets no time limit. A job that needs one writes the `timeout` program in its own command. The after_command still runs after `timeout` stops the command.
+- The exit code of the after_command does not change the result of the job. Its output goes to the instance log.
+- If the container restarts while the after_command runs, the after_command does not start again.
+- A job that must end its own instance can call the Vast.ai API from its after_command. Vast.ai sets `CONTAINER_ID` and `CONTAINER_API_KEY` in the container.
 
-llm-lab copy no code. Options:
+## Code of a job
 
-- Your `rsync`/`scp` + `llm-lab jobs ssh-config`, run in `ssh`. Manifest without command.
-- Code in image.
-- Command downloads it: `uv run --no-project --with <wheel or URL> -- <command>`.
+llm-lab does not copy code to the instance. The job gets its code in one of these ways:
 
-First and last: code change need no new image.
+- You copy the code with your own `rsync` or `scp` and the SSH config block from `llm-lab jobs ssh-config`, and you run it in a shell from `ssh`. See [SSH access](#ssh-access). A manifest without a command fits this use.
+- The image holds the code.
+- The command downloads the code. The llm-lab images hold `uv`, so the command can be `uv run --no-project --with <wheel or URL> -- <command>`.
+
+With the first and the last way, a change to the code needs no new image.
 
 ## Finding an offer
 
-Cheapest offer ID:
+Use the Vast.ai CLI to find an offer. This command prints the offer with the lowest hourly price as JSON, and `jq` prints its ID:
 
 ```shell
 vastai search offers 'gpu_name=RTX_4090 num_gpus=1 reliability>=0.98 direct_port_count>=1 cuda_vers>=13' -o 'dph' --storage 40 --limit 1 --raw | jq '.[0].id'
 ```
 
-Must have:
+The query must hold `direct_port_count>=1` and `cuda_vers>=13`:
 
-- `direct_port_count>=1`: SSH port.
-- `cuda_vers>=13`: images use CUDA 13.0.
+- `direct_port_count>=1`: the container runs `sshd` on a port that Vast.ai maps to a public port. llm-lab uses that port for SSH.
+- `cuda_vers>=13`: the images use CUDA 13.0, so the driver of the host must support CUDA 13.0 or newer.
 
-Other fields:
+Other query fields:
 
-- `gpu_name`: underscores for spaces, `gpu_name=RTX_4090`. List: `gpu_name in ["RTX 4090", "RTX 3090"]`.
-- `num_gpus`, `gpu_ram`: count, VRAM per GPU.
-- `reliability`: 0 to 1.
-- `dph`: dollars per hour.
-- `geolocation`: country, `geolocation notin [CN]`.
-- `duration`: days host stays rentable.
-- `inet_down_cost`: dollars per GB download.
+- `gpu_name`: the GPU model. Write spaces as underscores, as in `gpu_name=RTX_4090`. For a list of models, use `gpu_name in ["RTX 4090", "RTX 3090"]`.
+- `num_gpus` and `gpu_ram`: the GPU count and the VRAM of each GPU.
+- `reliability`: the reliability score of the host, from 0 to 1.
+- `dph`: the hourly price in dollars.
+- `geolocation`: the country of the host, as in `geolocation notin [CN]`.
+- `duration`: the time in days that the host stays available for rent.
+- `inet_down_cost`: the price of internet download traffic in dollars per GB.
 
-`--storage <GiB>` = manifest `disk_gb`. More: `vastai search offers --help`.
+`--storage <GiB>` sets the disk size for the price. Give the `disk_gb` of the manifest. Run `vastai search offers --help` for all fields.
 
 ## Lifecycle
 
-No job records. Instance label `llm-lab-job-<name>`. `vastai show instances` lists all.
+llm-lab keeps no record of jobs. The Vast.ai label of an instance is `llm-lab-job-<name>`, and each command finds the instance of a job by that label. `vastai show instances` lists all your instances.
 
-- `llm-lab jobs submit <manifest> --offer <offer ID>`: rent, print instance ID. Refuse name with instance. Rent fail → no instance, find new offer.
-- `llm-lab jobs status <name>`: one line. `absent`, `running instance=<ID>`, `finished instance=<ID> exit_code=<code>`, `halted instance=<ID> state=<Vast.ai state>`. Exit code logged before after command. No command → always `running`. Changes nothing.
-- `llm-lab jobs destroy <name>`: destroy instances, delete SSH keys. Unstarted after command not run.
+- `llm-lab jobs submit <manifest> --offer <offer ID>` rents the offer and prints the instance ID. It refuses a job name that has an instance. If Vast.ai does not rent the offer, the command fails and leaves no instance. Find a new offer and submit again.
+- `llm-lab jobs status <name>` prints one line about what Vast.ai shows: `absent`, `running instance=<ID>`, `finished instance=<ID> exit_code=<code>`, or `halted instance=<ID> state=<Vast.ai state>` when the instance stopped before its log had an exit code. The instance writes the exit code to its log when the command ends, before the after_command starts. A job without a command has no exit code, so the line is `running instance=<ID>` while the instance runs. The command changes nothing.
+- `llm-lab jobs destroy <name>` destroys each instance of the job and deletes its SSH keys. The after_command does not run if it has not started.
 
-Instance cost money until `destroy`. Stays up after command ends.
+The instance costs money until you run `llm-lab jobs destroy <name>`. It stays up after the command and the after_command end, and a job without a command never ends by itself.
 
-`status` exit 0 when it can report, also when job failed. Exit 1 when it cannot (Vast.ai error, more than one instance).
+`llm-lab jobs status` exits with code 0 when it can report, also when the command of the job failed. It exits with code 1 when it cannot report, for example when Vast.ai returns an error or when the job has more than one instance.
 
-Results → stdout. Other messages → stderr.
+Each command prints its result to stdout and each other message, such as an error, to stderr.
 
 ## SSH access
 
-Each job: throwaway key pair + host key. Private key and pinned host key in `~/.local/state/llm-lab/access/<job name>`. `destroy` delete them. `sshd` on port 2222, mapped to public port.
+Each job gets a throwaway SSH key pair and a throwaway host key when you submit it. The instance receives the public half of your key and the private half of its host key. Your machine keeps the private key and pins the host key under `~/.local/state/llm-lab/access/<job name>`. `llm-lab jobs destroy` deletes them. The container runs `sshd` on port 2222, and Vast.ai maps that port to a public port, so the offer of a job must have direct ports.
 
-`llm-lab jobs ssh-config <name>` prints SSH config block: host `<name>`, port, user `root`, key, host key.
+`llm-lab jobs ssh-config <name>` prints an SSH config block for the instance of the job. The block has the host name `<name>`, the mapped port, the user `root`, the key and the pinned host key. Use it with your own `ssh` and `rsync`:
 
 ```shell
 llm-lab jobs ssh-config train > train.ssh
@@ -114,76 +115,86 @@ ssh -F train.ssh -N -L 8000:127.0.0.1:8000 train
 rsync -e "ssh -F train.ssh" -a train:/workspace/output/ ./output/
 ```
 
-Other dir: `LLM_LAB_JOB_ACCESS_DIR`. Block has absolute paths. llm-lab not run `ssh`.
+The default access directory is `~/.local/state/llm-lab/access`. Set `LLM_LAB_JOB_ACCESS_DIR` to use a different directory. The block holds absolute paths.
+
+llm-lab does not run `ssh`. Your machine needs `ssh` only for the commands that you run with the block.
 
 ## Remote vLLM server
 
-vLLM on loopback only. Reach by SSH forward.
+A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only on the loopback interface of the instance, so the instance opens no public port for it. Your machine reaches it through an SSH port forward.
 
-1. Manifest: image `llm-lab-vllm`, command `[vllm, serve, <model>, --host, 127.0.0.1, --port, "8000"]`. Runs and costs until `destroy`.
-2. `llm-lab jobs submit <manifest> --offer <offer ID>`.
-3. `llm-lab jobs ssh-config <name> > <name>.ssh`, then `ssh -F <name>.ssh -N -L 8000:127.0.0.1:8000 <name>`. Ctrl+C stops.
-4. Requests to `http://127.0.0.1:8000/v1`. Fail until model loaded.
-5. `llm-lab jobs destroy <name>` when done.
+1. Write a manifest with the `llm-lab-vllm` image and a command such as `[vllm, serve, <model>, --host, 127.0.0.1, --port, "8000"]`. The server does not end by itself, so the instance runs and costs money until you run `llm-lab jobs destroy <name>`.
+2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
+3. Run `llm-lab jobs ssh-config <name> > <name>.ssh`, then `ssh -F <name>.ssh -N -L 8000:127.0.0.1:8000 <name>`. The forward runs until you press Ctrl+C.
+4. Send requests to `http://127.0.0.1:8000/v1`. The requests fail until vLLM has loaded the model.
+5. Run `llm-lab jobs destroy <name>` when you do not need the server.
 
 ## Notebook session
 
-JupyterLab on loopback only. Kernels: `vLLM` in `llm-lab-vllm`, `Unsloth` in `llm-lab-unsloth`.
+A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `Unsloth` in `llm-lab-unsloth`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
 
-1. Manifest: either image, command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`. Runs and costs until `destroy`.
-2. `llm-lab jobs submit <manifest> --offer <offer ID>`.
-3. `llm-lab jobs ssh-config <name> > <name>.ssh`.
-4. `jupyter-server list` in `ssh -F <name>.ssh <name>`. Prints URL + token.
-5. `ssh -F <name>.ssh -N -L 8888:127.0.0.1:8888 <name>`, open URL.
-6. `llm-lab jobs destroy <name>` when done.
+1. Write a manifest with one of the two images and the command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`. JupyterLab does not end by itself, so the instance runs and costs money until you run `llm-lab jobs destroy <name>`.
+2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
+3. Run `llm-lab jobs ssh-config <name> > <name>.ssh`.
+4. Run `jupyter-server list` in a shell from `ssh -F <name>.ssh <name>`. The command prints the URL of the server with its token.
+5. Run `ssh -F <name>.ssh -N -L 8888:127.0.0.1:8888 <name>`, and open the URL from step 4.
+6. Run `llm-lab jobs destroy <name>` when you do not need the session.
 
-PyCharm, VS Code: connect to URL as remote Jupyter. Files stay local, cells run remote.
+PyCharm and VS Code can also connect to the URL from step 4 as a remote Jupyter server. The notebook files then stay on your machine, and the cells run on the instance.
+
+## Setup
+
+1. Install the tool with `uv tool install llm-lab-runtime`, or run `uv sync` in a clone of this repository.
+2. Run `llm-lab secrets set VAST_API_KEY`. The Vast.ai API key is the only secret that llm-lab keeps in the keyring. A job reads its secrets from the sources that its manifest names. See [Job secrets](#job-secrets).
+
+The images use CUDA 13.0. Rent only offers whose driver supports CUDA 13.0 or newer, with `cuda_vers>=13` in the query. See [Finding an offer](#finding-an-offer).
 
 ## Images
 
-`docker/base/Dockerfile`. No llm-lab code, no job code. CUDA 13.0.
+`docker/base/Dockerfile` builds two images that hold the parts that change slowly. They hold no llm-lab code and no job code.
 
-- `llm-lab-vllm`: vLLM in `/opt/vllm`.
-- `llm-lab-unsloth`: Unsloth, TRL, PEFT, bitsandbytes, TensorBoard in `/opt/unsloth`.
+- `llm-lab-vllm` holds vLLM in `/opt/vllm`.
+- `llm-lab-unsloth` holds the training stack (Unsloth, TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/unsloth`.
 
-Shared `base` stage: CUDA toolkit, uv, Python, `sshd`, `rsync`, JupyterLab. Image env first on `PATH`. JupyterLab = uv tool in `/opt/uv-tools`. Each env has only `ipykernel`, kernel spec in `/usr/local/share/jupyter/kernels`.
+The two images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
 
-Image workflow builds `vllm`, `unsloth` → `ghcr.io/estasney/llm-lab-<target>:<commit SHA>` on `main` Dockerfile change, or from Actions tab.
+JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
 
-Local build:
+The Image workflow builds the targets `vllm` and `unsloth` and pushes them to `ghcr.io/estasney/llm-lab-vllm:<commit SHA>` and `ghcr.io/estasney/llm-lab-unsloth:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
+
+To build an image yourself, run this from the repository root with the target `vllm` or `unsloth`:
 
 ```sh
 docker build -f docker/base/Dockerfile --target <target> -t <registry>/llm-lab-<target>:<tag> .
 ```
 
-Build args:
+The build args:
 
-- `CUDA_IMAGE`: CUDA devel image. vLLM needs `nvcc`.
-- `UV_IMAGE`: uv source.
-- `PYTHON_VERSION`: Python.
-- `VLLM_VERSION`: vLLM.
-- `TORCH_BACKEND`: PyTorch build. Must match CUDA of `CUDA_IMAGE`.
-- `UNSLOTH_VERSION`: `unsloth` and `unsloth_zoo`.
-- `TRL_VERSION`: must fit Unsloth upper bound.
-- `PEFT_VERSION`, `BITSANDBYTES_VERSION`, `TENSORBOARD_VERSION`, `JUPYTERLAB_VERSION`, `IPYKERNEL_VERSION`.
-
-### Unsloth training
-
-`import unsloth` first, before `trl`, `transformers`, `peft`. Then TRL trainers (`SFTTrainer`, `DPOTrainer`, others) use Unsloth kernels.
-
-- Model: `FastLanguageModel.from_pretrained`. LoRA: `FastLanguageModel.get_peft_model`.
-- Pass model + tokenizer to TRL trainer with normal config (`SFTConfig`, `DPOConfig`).
-- Compiled code → `unsloth_compiled_cache` in working dir.
+- `CUDA_IMAGE`: the parent image. It is a CUDA devel image, because vLLM compiles GPU kernels at runtime with `nvcc`.
+- `UV_IMAGE`: the image that supplies uv.
+- `PYTHON_VERSION`: the Python version, which uv installs.
+- `VLLM_VERSION`: the vLLM version.
+- `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
+- `UNSLOTH_VERSION`: `unsloth` and `unsloth_zoo`. `TRL_VERSION` must fit its bound.
+- `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.
+- `TENSORBOARD_VERSION`: the TensorBoard version.
+- `JUPYTERLAB_VERSION` and `IPYKERNEL_VERSION`: the versions of JupyterLab and of the kernel package in each environment.
 
 ### Training metrics
 
-TensorBoard, local files, no external service.
+The `llm-lab-unsloth` image holds TensorBoard, which reads the metrics from files on the instance and uses no external service.
 
-1. Trainer config `report_to="tensorboard"`. Metrics → `<output dir>/runs`.
-2. `llm-lab jobs ssh-config <name> > <name>.ssh`.
-3. `tensorboard --logdir <output dir>/runs --port 6006` in `ssh -F <name>.ssh <name>`.
-4. `ssh -F <name>.ssh -N -L 6006:127.0.0.1:6006 <name>`, open `http://127.0.0.1:6006`.
+1. Set `report_to="tensorboard"` in the trainer config. The trainer writes the losses and the evaluation metrics to the directory `runs` in its output directory.
+2. Run `llm-lab jobs ssh-config <name> > <name>.ssh`.
+3. Run `tensorboard --logdir <output directory>/runs --port 6006` in a shell from `ssh -F <name>.ssh <name>`.
+4. Run `ssh -F <name>.ssh -N -L 6006:127.0.0.1:6006 <name>`, and open `http://127.0.0.1:6006`.
+
+### Unsloth training
+
+- `import unsloth` before `trl`, `transformers`, `peft`. TRL trainers (`SFTTrainer`, `DPOTrainer`) then use Unsloth.
+- Model: `FastLanguageModel.from_pretrained`. LoRA: `FastLanguageModel.get_peft_model`.
+- Compiled code goes to `unsloth_compiled_cache` in working dir.
 
 ## Publishing
 
-Publish workflow → PyPI. Version workflow starts it after each merged PR. Also on GitHub release, or Actions tab. Trusted publishing: PyPI needs publisher for this repo, `publish.yml`, environment `pypi`.
+The Publish workflow builds the package and uploads it to PyPI. The Version workflow starts it for the new version tag after each merged pull request. It also starts when you publish a GitHub release, and you can run it from the Actions tab. It uses PyPI trusted publishing, so the PyPI project needs a trusted publisher for this repository, the workflow `publish.yml` and the environment `pypi`.
