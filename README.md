@@ -106,7 +106,7 @@ llm-lab jobs run --image ghcr.io/estasney/llm-lab-unsloth:<tag> --gpu RTX_4090 -
 5. It destroys the instance and exits with the exit code of the command.
 
 - `--timeout` puts the command under the `timeout` program of the image, so the instance stops the command at the limit, also when your machine is off. The exit code is then 124. The instance stays up until something destroys it.
-- Ctrl+C destroys the instance.
+- Ctrl+C while the log shows destroys the instance.
 - If a request to Vast.ai fails while the command waits, the instance stays up. Use `llm-lab jobs status` and `llm-lab jobs destroy`.
 - `--keep` keeps the instance after the command ends, for example to copy outputs with `llm-lab jobs ssh-config`.
 - `--detach` prints the instance ID and returns. Use `llm-lab jobs status` and `llm-lab jobs destroy` later.
