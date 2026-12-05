@@ -96,10 +96,14 @@ Other query fields:
 llm-lab jobs run --image ghcr.io/estasney/llm-lab-unsloth:<tag> --gpu RTX_4090 --timeout 2h --secret HF_TOKEN -- python train.py
 ```
 
-1. The command finds the offer with the lowest price that has a GPU model of `--gpu`, the count of `--gpus`, the disk of `--disk`, a direct port, a reliability of `--min-reliability` or more and a driver for CUDA `--min-cuda` or newer. `--gpu RTX_4090,L40S` accepts either model. With `--offer`, it rents that offer instead.
-2. It submits a job with the command, as `llm-lab jobs submit` does. `--env NAME=VALUE` sets a variable. `--secret NAME` sends the value of the local environment variable `NAME` under the same name. The job name is `--name`, or `run-` and 8 random hex digits.
-3. It prints the new log lines of the instance to stdout until the command reports its exit code. It reads the log every `LLM_LAB_JOB_POLL_SECONDS` seconds, 15 by default.
-4. It destroys the instance and exits with the exit code of the command.
+1. The command finds the offers that have a GPU model of `--gpu`, the count of `--gpus`, the disk of `--disk`, a direct port, a reliability of `--min-reliability` or more and a driver for CUDA `--min-cuda` or newer. `--gpu RTX_4090,L40S` accepts either model.
+2. It shows the matching offers in a list, the lowest price first: ID, GPU, VRAM, price per hour, reliability, location and download speed. `--limit` sets the number of offers, 20 by default. Move with the arrow keys and press Enter to rent the selected offer. Ctrl+C rents nothing.
+   - `--offer <ID>` rents that offer without a search and without the list.
+   - `--cheapest` rents the cheapest matching offer without the list, for use in a script.
+   - Without a terminal, the command fails unless you give `--offer` or `--cheapest`.
+3. It submits a job with the command, as `llm-lab jobs submit` does. `--env NAME=VALUE` sets a variable. `--secret NAME` sends the value of the local environment variable `NAME` under the same name. The job name is `--name`, or `run-` and 8 random hex digits.
+4. It prints the new log lines of the instance to stdout until the command reports its exit code. It reads the log every `LLM_LAB_JOB_POLL_SECONDS` seconds, 15 by default.
+5. It destroys the instance and exits with the exit code of the command.
 
 - `--timeout` puts the command under the `timeout` program of the image, so the instance stops the command at the limit, also when your machine is off. The exit code is then 124. The instance stays up until something destroys it.
 - Ctrl+C destroys the instance.

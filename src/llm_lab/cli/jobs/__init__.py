@@ -10,11 +10,11 @@ from pydantic import ValidationError
 from pydantic.json_schema import GenerateJsonSchema
 
 from llm_lab.cli.dependent_typer import DependentTyper
-from llm_lab.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep
+from llm_lab.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep, OfferPickerDep
 from llm_lab.cli.yaml_files import reading_yaml_file
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import build_ssh_config
-from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec, OfferQuery
+from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec, Offer, OfferQuery
 
 app = DependentTyper(name="jobs", no_args_is_help=True, help="Run jobs on Vast.ai.")
 
@@ -132,13 +132,14 @@ type RunNameOption = Annotated[
 
 @app.command(
     "run",
-    help="Run a command on the cheapest Vast.ai offer with a GPU, show its log, destroy the instance and exit with "
-    "the exit code of the command. Put the command after `--`.",
+    help="Select a Vast.ai offer with a GPU from a list, run a command on it, show its log, destroy the instance and "
+    "exit with the exit code of the command. Put the command after `--`.",
     no_args_is_help=True,
 )
 def run_job(
     command: Annotated[list[str], typer.Argument(help="Command and its arguments.")],
     orchestrator: JobOrchestratorDep,
+    picker: OfferPickerDep,
     *,
     image: Annotated[str, typer.Option("--image", help="Docker image that runs the command.")],
     name: RunNameOption,
@@ -149,11 +150,17 @@ def run_job(
         typer.Option(
             "--gpu",
             help="GPU model as Vast.ai names it, such as RTX_4090, L40S or H100_SXM. Separate models with commas to "
-            "rent the cheapest offer of any of them.",
+            "accept any of them. The matching offers show in a list to select from.",
         ),
     ] = None,
     gpus: Annotated[int, typer.Option("--gpus", min=1, help="Number of GPUs.")] = 1,
-    offer: Annotated[int | None, typer.Option("--offer", help="Vast.ai offer ID. Use it instead of --gpu.")] = None,
+    offer: Annotated[
+        int | None, typer.Option("--offer", help="Vast.ai offer ID. Use it instead of --gpu, without the list.")
+    ] = None,
+    cheapest: Annotated[
+        bool, typer.Option("--cheapest", help="Rent the cheapest matching offer without the list, as in a script.")
+    ] = False,
+    limit: Annotated[int, typer.Option("--limit", min=1, help="Number of offers in the list.")] = 20,
     disk: Annotated[float, typer.Option("--disk", min=1, help="Disk size in GB.")] = 40,
     timeout: Annotated[
         str | None,
@@ -182,7 +189,14 @@ def run_job(
             gpu_names = tuple(name.strip() for name in gpu.split(",") if name.strip())
             if not gpu_names:
                 raise CommandError("--gpu names no GPU model.")
-            offer_id = orchestrator.find_offer(OfferQuery(gpu_names, gpus, disk, min_reliability, min_cuda))
+            offers = orchestrator.find_offers(OfferQuery(gpu_names, gpus, disk, min_reliability, min_cuda, limit))
+            match offers[0] if cheapest else picker.pick(offers):
+                case None:
+                    raise CommandError("No offer selected. Nothing was rented.")
+                case Offer(offer_id=offer_id):
+                    pass
+                case _ as selected:
+                    assert_never(selected)
         case None, int():
             offer_id = offer
         case _:

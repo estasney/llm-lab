@@ -14,6 +14,7 @@ from llm_lab.jobs.protocol import (
     Halted,
     JobSpec,
     KeyringSecretSource,
+    Offer,
     OfferQuery,
     SecretSource,
 )
@@ -29,7 +30,9 @@ class InstanceProvider(Protocol):
 
     def find_ssh_endpoint(self, instance_id: int) -> SshEndpoint | None: ...
 
-    def find_cheapest_offer(self, query: OfferQuery) -> int | None: ...
+    def find_offers(self, query: OfferQuery) -> list[Offer]:
+        """The offers that match the query, the lowest price first."""
+        ...
 
     def read_log(self, instance_id: int) -> str | None: ...
 
@@ -121,17 +124,15 @@ class JobOrchestrator:
             raise CommandError("\n".join(missing))
         return secrets
 
-    def find_offer(self, query: OfferQuery) -> int:
-        match self.provider.find_cheapest_offer(query):
-            case None:
+    def find_offers(self, query: OfferQuery) -> list[Offer]:
+        match self.provider.find_offers(query):
+            case []:
                 raise CommandError(
                     f"No Vast.ai offer has {query.num_gpus} x {' or '.join(query.gpu_names)}, {query.disk_gb:g} GB of disk, "
                     f"reliability {query.min_reliability:g} or more and CUDA {query.min_cuda:g} or newer."
                 )
-            case int() as offer_id:
-                return offer_id
-            case _ as offer_id:
-                assert_never(offer_id)
+            case offers:
+                return offers
 
     def follow(self, name: str, show: Callable[[str], None]) -> Completed | Halted:
         """Show the new log lines of the job until its command reports an exit code or its instance stops."""

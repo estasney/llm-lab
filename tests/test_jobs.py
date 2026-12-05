@@ -1,6 +1,6 @@
 import base64
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,7 +16,8 @@ from pydantic import SecretStr, ValidationError
 from typer.testing import CliRunner
 
 from llm_lab.cli import app
-from llm_lab.cli.jobs.deps import get_http_client
+from llm_lab.cli.jobs.deps import get_http_client, get_offer_picker
+from llm_lab.cli.jobs.picker import OfferPicker, format_offer_table
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import JobAccessStore, SshEndpoint, build_ssh_config
 from llm_lab.jobs.orchestrator import JobOrchestrator, find_new_log_lines
@@ -29,6 +30,7 @@ from llm_lab.jobs.protocol import (
     JobSpec,
     KeyringItem,
     KeyringSecretSource,
+    Offer,
     SecretSource,
 )
 from llm_lab.jobs.vast import VastInstanceProvider
@@ -48,7 +50,30 @@ class FakeVast:
     fail_before: dict[tuple[str, str], Callable[[], httpx.Response]] = field(default_factory=dict)
     live_instances: dict[int, str] = field(default_factory=dict)
     rented_offers: list[int] = field(default_factory=list)
-    offers: list[int] = field(default_factory=lambda: [31, 32])
+    offers: list[dict[str, object]] = field(
+        default_factory=lambda: [
+            {
+                "id": 31,
+                "gpu_name": "RTX 4090",
+                "num_gpus": 1,
+                "gpu_ram": 24564,
+                "dph_total": 0.31,
+                "reliability": 0.991,
+                "geolocation": "Norway, NO",
+                "inet_down": 812.4,
+            },
+            {
+                "id": 32,
+                "gpu_name": "L40S",
+                "num_gpus": 1,
+                "gpu_ram": 46068,
+                "dph_total": 0.52,
+                "reliability": 0.985,
+                "geolocation": None,
+                "inet_down": 95.0,
+            },
+        ]
+    )
     requests: list[httpx.Request] = field(default_factory=list)
     ports: dict[str, list[dict[str, str]]] = field(
         default_factory=lambda: {"2222/tcp": [{"HostIp": "0.0.0.0", "HostPort": "41022"}]}
@@ -74,7 +99,7 @@ class FakeVast:
                     return failure()
                 return httpx.Response(200, json={"success": True, "new_contract": instance_id})
             case "POST", ["api", "v0", "bundles"]:
-                return httpx.Response(200, json={"offers": [{"id": offer_id} for offer_id in self.offers]})
+                return httpx.Response(200, json={"offers": self.offers})
             case "PUT", ["api", "v0", "instances", "request_logs", instance_id]:
                 if failure := self.fail_before.get(("PUT", "request_logs")):
                     return failure()
@@ -159,10 +184,23 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
     keyring.set_keyring(previous_keyring)
 
 
-def build_cli(vast: FakeVast) -> typer.Typer:
-    return app.with_dependency_overrides(
-        {get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(vast.handle))}
-    )
+@dataclass
+class FakePicker:
+    choice: int | None
+    shown: list[list[int]] = field(default_factory=list)
+
+    def pick(self, offers: Sequence[Offer]) -> Offer | None:
+        self.shown.append([offer.offer_id for offer in offers])
+        return None if self.choice is None else offers[self.choice]
+
+
+def build_cli(vast: FakeVast, picker: OfferPicker | None = None) -> typer.Typer:
+    overrides: dict[Callable[..., object], Callable[..., object]] = {
+        get_http_client: lambda: httpx.Client(transport=httpx.MockTransport(vast.handle))
+    }
+    if picker is not None:
+        overrides[get_offer_picker] = lambda: picker
+    return app.with_dependency_overrides(overrides)
 
 
 def build_spec() -> JobSpec:
@@ -953,14 +991,15 @@ def fast_poll(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.mark.usefixtures("fast_poll")
 @pytest.mark.parametrize("exit_code", [0, 7])
-def test_cli_run_rents_the_cheapest_matching_offer_shows_the_log_destroys_the_instance_and_exits_with_the_code(
+def test_cli_run_rents_the_selected_offer_shows_the_log_destroys_the_instance_and_exits_with_the_code(
     workbench: Workbench, monkeypatch: pytest.MonkeyPatch, exit_code: int
 ) -> None:
     """
     Arrange: a fake Vast.ai with two offers, an instance that is loading and then running, and a log with an exit code.
     Act: run a command with two GPU models, a timeout, an environment variable and a secret from a local variable.
-    Assert: the offer search asks for any of the GPU models with spaces, the GPU count, the disk, a direct port, CUDA 13 and the
-        lowest price first; the first offer is rented with the command under `timeout`, the environment and the
+    Assert: the offer search asks for 20 offers of any of the GPU models with spaces, the GPU count, the disk, a
+        direct port, CUDA 13 and the lowest price first; the picker shows both offers; the selected second offer is
+        rented with the command under `timeout`, the environment and the
         secret; stdout holds each log line one time; the instance is destroyed; and the CLI exits with the exit code
         of the command.
     """
@@ -969,14 +1008,17 @@ def test_cli_run_rents_the_cheapest_matching_offer_shows_the_log_destroys_the_in
     arguments = ["jobs", "run", "--name", "train", "--image", "ghcr.io/example/train:1", "--gpu", "RTX_4090, L40S"]
     arguments += ["--timeout", "2h", "--env", "SEED=1", "--secret", "LOCAL_WANDB", "--", "python", "train.py", "-x"]
 
-    result = CliRunner().invoke(build_cli(workbench.vast), arguments, catch_exceptions=False)
+    picker = FakePicker(choice=1)
+
+    result = CliRunner().invoke(build_cli(workbench.vast, picker), arguments, catch_exceptions=False)
 
     search = json.loads(next(r for r in workbench.vast.requests if r.url.path == "/api/v0/bundles/").content)
     assert search["gpu_name"] == {"in": ["RTX 4090", "L40S"]}
     assert (search["num_gpus"], search["allocated_storage"], search["order"]) == ({"eq": 1}, 40, [["dph_total", "asc"]])
-    assert (search["direct_port_count"], search["cuda_max_good"]) == ({"gte": 1}, {"gte": 13})
-    assert workbench.vast.rented_offers == [31]
-    rent = json.loads(next(r for r in workbench.vast.requests if r.url.path == "/api/v0/asks/31/").content)
+    assert (search["direct_port_count"], search["cuda_max_good"], search["limit"]) == ({"gte": 1}, {"gte": 13}, 20)
+    assert picker.shown == [[31, 32]]
+    assert workbench.vast.rented_offers == [32]
+    rent = json.loads(next(r for r in workbench.vast.requests if r.url.path == "/api/v0/asks/32/").content)
     assert "timeout 2h python train.py -x\n" in rent["args"][2]
     assert (rent["env"]["SEED"], rent["env"]["LOCAL_WANDB"]) == ("1", "wandb-secret-value")
     assert (result.exit_code, result.stdout) == (exit_code, f"step 1\nllm-lab-job-exit-code={exit_code}\n")
@@ -1028,3 +1070,53 @@ def test_cli_run_with_detach_prints_the_instance_and_keeps_it(workbench: Workben
 
     assert (result.exit_code, result.stdout) == (0, "9000\n")
     assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}
+
+
+@pytest.mark.parametrize(
+    ("extra", "picker", "rented", "message"),
+    [
+        (["--cheapest"], FakePicker(choice=1), [31], ""),
+        ([], FakePicker(choice=None), [], "Error: No offer selected. Nothing was rented.\n"),
+        ([], None, [], "Error: No terminal to select an offer in. Pass --offer <ID> or --cheapest.\n"),
+    ],
+)
+def test_cli_run_without_a_selection_rents_the_cheapest_offer_or_nothing(
+    workbench: Workbench, extra: list[str], picker: FakePicker | None, rented: list[int], message: str
+) -> None:
+    """
+    Arrange: a fake Vast.ai with two offers, and a picker that selects the second offer, a picker that cancels, or the
+        terminal picker without a terminal.
+    Act: run a command with --detach, and with --cheapest in the first case.
+    Assert: --cheapest rents the first offer without the picker; a cancel or a missing terminal rents nothing and
+        prints one error.
+    """
+    result = CliRunner().invoke(
+        build_cli(workbench.vast, picker),
+        ["jobs", "run", "--name", "train", "--image", "busybox", "--gpu", "RTX_4090", "--detach", *extra, "--", "true"],
+        catch_exceptions=False,
+    )
+
+    assert workbench.vast.rented_offers == rented
+    assert result.stderr == message
+    if picker is not None and extra:
+        assert picker.shown == []
+
+
+def test_offer_table_aligns_the_columns_and_names_an_unknown_location() -> None:
+    """
+    Arrange: two offers, one without a location.
+    Act: format the table.
+    Assert: the header and the rows have the same column starts, and the offer without a location shows unknown.
+    """
+    offers = [
+        Offer(31, "RTX 4090", 1, 24, 0.31, 0.991, "Norway, NO", 812.4),
+        Offer(1234, "H100 SXM", 8, 80, 17.5, 0.98, None, 95),
+    ]
+
+    header, rows = format_offer_table(offers)
+
+    assert [header, *rows] == [
+        "ID    GPU           VRAM   $/hr    Reliab.  Location    Down",
+        "31    1 x RTX 4090  24 GB  0.310   0.991    Norway, NO  812 Mb/s",
+        "1234  8 x H100 SXM  80 GB  17.500  0.980    unknown     95 Mb/s",
+    ]

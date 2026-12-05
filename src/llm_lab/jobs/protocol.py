@@ -125,3 +125,18 @@ class OfferQuery:
     disk_gb: float
     min_reliability: float
     min_cuda: float
+    limit: int
+
+
+@dataclass(frozen=True)
+class Offer:
+    """A Vast.ai offer as `llm-lab jobs run` shows it."""
+
+    offer_id: int
+    gpu_name: str
+    num_gpus: int
+    gpu_ram_gb: float
+    dph_total: float
+    reliability: float
+    geolocation: str | None
+    inet_down_mbps: float

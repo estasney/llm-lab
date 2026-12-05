@@ -4,6 +4,7 @@ from typing import Annotated
 
 import httpx
 
+from llm_lab.cli.jobs.picker import OfferPicker, TerminalOfferPicker
 from llm_lab.dependencies import Depends
 from llm_lab.jobs.access import JobAccessStore
 from llm_lab.jobs.orchestrator import InstanceProvider, JobOrchestrator
@@ -38,6 +39,13 @@ def get_job_orchestrator(
     settings: SettingsDep, provider: InstanceProviderDep, access: JobAccessStoreDep
 ) -> JobOrchestrator:
     return JobOrchestrator(settings, provider, LocalSecretReader(), access, time.sleep)
+
+
+def get_offer_picker() -> OfferPicker:
+    return TerminalOfferPicker()
+
+
+type OfferPickerDep = Annotated[OfferPicker, Depends(get_offer_picker)]
 
 
 type JobOrchestratorDep = Annotated[JobOrchestrator, Depends(get_job_orchestrator)]

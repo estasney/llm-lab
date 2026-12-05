@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import InstanceAccess, SshEndpoint
-from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec, OfferQuery
+from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec, Offer, OfferQuery
 from llm_lab.settings import Settings
 
 
@@ -52,12 +52,31 @@ class RequestedLog(BaseModel):
     result_url: str
 
 
-class OfferIdentity(BaseModel):
+class VastOffer(BaseModel):
     id: int
+    gpu_name: str
+    num_gpus: int
+    gpu_ram: float
+    dph_total: float
+    reliability: float
+    geolocation: str | None = None
+    inet_down: float
+
+    def to_offer(self) -> Offer:
+        return Offer(
+            offer_id=self.id,
+            gpu_name=self.gpu_name,
+            num_gpus=self.num_gpus,
+            gpu_ram_gb=self.gpu_ram / 1024,
+            dph_total=self.dph_total,
+            reliability=self.reliability,
+            geolocation=self.geolocation,
+            inet_down_mbps=self.inet_down,
+        )
 
 
 class OfferPage(BaseModel):
-    offers: list[OfferIdentity]
+    offers: list[VastOffer]
 
 
 def build_offer_search(query: OfferQuery) -> dict[str, object]:
@@ -66,7 +85,7 @@ def build_offer_search(query: OfferQuery) -> dict[str, object]:
     # offer may have any of the GPU models.
     return {
         "type": "ondemand",
-        "limit": 1,
+        "limit": query.limit,
         "verified": {"eq": True},
         "rentable": {"eq": True},
         "rented": {"eq": False},
@@ -215,11 +234,10 @@ class VastInstanceProvider:
             case _:
                 return classify(instance_id, view.actual_status, None)
 
-    def find_cheapest_offer(self, query: OfferQuery) -> int | None:
+    def find_offers(self, query: OfferQuery) -> list[Offer]:
         response = self.call_api("POST", "/v0/bundles/", build_offer_search(query))
         self.require_success(response)
-        offers = OfferPage.model_validate_json(response.content).offers
-        return offers[0].id if offers else None
+        return [offer.to_offer() for offer in OfferPage.model_validate_json(response.content).offers]
 
     def read_log(self, instance_id: int) -> str | None:
         requested = self.call_api(
