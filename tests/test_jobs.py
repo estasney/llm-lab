@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 
 from llm_lab.cli import app
 from llm_lab.cli.jobs.deps import get_http_client, get_offer_picker
-from llm_lab.cli.jobs.picker import OfferPicker, format_offer_table
+from llm_lab.cli.jobs.picker import OfferPicker, TerminalOfferPicker, format_offer_table
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import JobAccessStore, SshEndpoint, build_ssh_config
 from llm_lab.jobs.orchestrator import JobOrchestrator, find_new_log_lines
@@ -1131,7 +1131,8 @@ def test_offer_table_aligns_the_columns_and_names_an_unknown_location() -> None:
     """
     Arrange: two offers, one without a location.
     Act: format the table.
-    Assert: the header and the rows have the same column starts, and the offer without a location shows unknown.
+    Assert: the header and the rows have the same column starts, the offer without a location shows unknown, the
+        low price is green and the high price yellow, and the reliability under 0.99 is red.
     """
     offers = [
         Offer(31, "RTX 4090", 1, 24, 0.31, 0.991, "Norway, NO", 812.4),
@@ -1140,8 +1141,21 @@ def test_offer_table_aligns_the_columns_and_names_an_unknown_location() -> None:
 
     header, rows = format_offer_table(offers)
 
-    assert [header, *rows] == [
+    assert [header, *("".join(text for _, text in row).rstrip() for row in rows)] == [
         "ID    GPU           VRAM   $/hr    Reliab.  Location    Down",
         "31    1 x RTX 4090  24 GB  0.310   0.991    Norway, NO  812 Mb/s",
         "1234  8 x H100 SXM  80 GB  17.500  0.980    unknown     95 Mb/s",
     ]
+    assert [[style for style, _ in row][3:5] for row in rows] == [
+        ["class:price-low", ""],
+        ["class:price-high", "class:reliability-low"],
+    ]
+
+
+def test_terminal_picker_style_is_valid() -> None:
+    """
+    Arrange: nothing.
+    Act: create the terminal picker.
+    Assert: prompt_toolkit accepts each color of its style.
+    """
+    assert TerminalOfferPicker().style.style_rules
