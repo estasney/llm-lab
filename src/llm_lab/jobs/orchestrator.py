@@ -1,5 +1,5 @@
 import shlex
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol, assert_never
 
 from pydantic import SecretStr
@@ -14,6 +14,8 @@ from llm_lab.jobs.protocol import (
     Halted,
     JobSpec,
     KeyringSecretSource,
+    Offer,
+    OfferQuery,
     SecretSource,
 )
 from llm_lab.settings import Settings
@@ -27,6 +29,12 @@ class InstanceProvider(Protocol):
     def observe(self, instance_id: int) -> Active | Completed | Halted: ...
 
     def find_ssh_endpoint(self, instance_id: int) -> SshEndpoint | None: ...
+
+    def find_offers(self, query: OfferQuery) -> list[Offer]:
+        """Matching offers, in query sort."""
+        ...
+
+    def read_log(self, instance_id: int) -> str | None: ...
 
     def find_instances(self, job_name: str) -> Sequence[int]: ...
 
@@ -50,6 +58,14 @@ def describe_missing_secret(name: str, source: SecretSource) -> str:
             assert_never(source)
 
 
+def find_new_log_lines(shown: Sequence[str], tail: Sequence[str]) -> list[str]:
+    # Vast gives log tail. New lines follow the overlap.
+    overlap = next(
+        (size for size in range(min(len(shown), len(tail)), 0, -1) if list(shown[-size:]) == list(tail[:size])), 0
+    )
+    return list(tail[overlap:])
+
+
 class AccessKeyStore(Protocol):
     def create(self, job_name: str) -> InstanceAccess: ...
 
@@ -63,8 +79,10 @@ class JobOrchestrator:
         provider: InstanceProvider,
         secret_reader: SecretReader,
         access_keys: AccessKeyStore,
+        sleep: Callable[[float], None],
     ) -> None:
         self.settings = settings
+        self.sleep = sleep
         self.provider = provider
         self.secret_reader = secret_reader
         self.access_keys = access_keys
@@ -104,6 +122,47 @@ class JobOrchestrator:
         if missing:
             raise CommandError("\n".join(missing))
         return secrets
+
+    def find_offers(self, query: OfferQuery) -> list[Offer]:
+        match self.provider.find_offers(query):
+            case []:
+                raise CommandError(
+                    f"No Vast.ai offer has {query.num_gpus} x {' or '.join(query.gpu_names)}, {query.disk_gb:g} GB of disk, "
+                    f"reliability {query.min_reliability:g} or more and CUDA {query.min_cuda:g} or newer."
+                )
+            case offers:
+                return offers
+
+    def follow(self, name: str, show: Callable[[str], None]) -> Completed | Halted:
+        """Show new log lines until exit code or halt."""
+        shown: list[str] = []
+        while True:
+            observation = self.observe(name)
+            match observation:
+                case Absent():
+                    raise CommandError(f"Job {name} has no instance.")
+                case Active(instance_id=instance_id) | Completed(instance_id=instance_id):
+                    match self.provider.read_log(instance_id):
+                        case None:
+                            pass
+                        case str() as log_text:
+                            tail = log_text.splitlines()
+                            for line in find_new_log_lines(shown, tail):
+                                show(line)
+                            shown = tail
+                        case _ as log_text:
+                            assert_never(log_text)
+                case Halted():
+                    pass
+                case _:
+                    assert_never(observation)
+            match observation:
+                case Completed() | Halted():
+                    return observation
+                case Active():
+                    self.sleep(self.settings.job_poll_seconds)
+                case _:
+                    assert_never(observation)
 
     def observe(self, name: str) -> Absent | Active | Completed | Halted:
         match self.find_instance(name):

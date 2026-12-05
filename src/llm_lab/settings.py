@@ -47,6 +47,11 @@ class Settings(BaseSettings):
         description="Port of the SSH server in the container of a job. Vast.ai maps it to a public port.",
         examples=[2222],
     )
+    job_poll_seconds: PositiveFloat = Field(
+        default=15,
+        description="Seconds between log reads in `jobs run`.",
+        examples=[15],
+    )
     job_access_dir: Path = Field(
         default_factory=lambda: Path.home() / ".local" / "state" / "llm-lab" / "access",
         description="Directory that holds the throwaway SSH key and the pinned host key of each job. "

@@ -88,6 +88,29 @@ Other query fields:
 
 `--storage <GiB>` sets the disk size for the price. Give the `disk_gb` of the manifest. Run `vastai search offers --help` for all fields.
 
+## Run one command
+
+No manifest. No offer ID. Command after `--`.
+
+```shell
+llm-lab jobs run --image ghcr.io/estasney/llm-lab-unsloth:<tag> --gpu RTX_4090,L40S --timeout 2h --secret HF_TOKEN -- python train.py
+```
+
+1. Search: `--gpu` (comma = any), `--gpus`, `--disk`, `--min-reliability`, `--min-cuda`, direct port.
+2. Pick in list. Arrows, Enter. `s`: sort by price, perf/$, reliability, download. Ctrl+C: rent nothing. `--limit`: rows, 20.
+   - `--offer <ID>`: no search, no list.
+   - `--best`: top row, no list.
+   - No terminal: need `--offer` or `--best`.
+3. Submit. `--env NAME=VALUE`. `--secret NAME`: local env var. `--name`: default `run-<random>`.
+4. Print log. Poll every `LLM_LAB_JOB_POLL_SECONDS` (15).
+5. Destroy. Exit with command code.
+
+- `--timeout`: `timeout` on instance. Works with laptop off. Exit 124. Instance stays.
+- Ctrl+C during log: destroy.
+- Vast error during log: instance stays. Use `status`, `destroy`.
+- `--keep`: keep instance after. For `ssh-config` copy.
+- `--detach`: print instance ID, return.
+
 ## Lifecycle
 
 llm-lab keeps no record of jobs. The Vast.ai label of an instance is `llm-lab-job-<name>`, and each command finds the instance of a job by that label. `vastai show instances` lists all your instances.

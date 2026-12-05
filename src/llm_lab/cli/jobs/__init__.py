@@ -1,16 +1,21 @@
 import json
+import re
+from dataclasses import replace
 from pathlib import Path
+from secrets import token_hex
 from typing import Annotated, assert_never
 
 import typer
 import yaml
+from pydantic import ValidationError
 from pydantic.json_schema import GenerateJsonSchema
 
 from llm_lab.cli.dependent_typer import DependentTyper
-from llm_lab.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep
+from llm_lab.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep, OfferPickerDep
 from llm_lab.cli.yaml_files import reading_yaml_file
+from llm_lab.errors import CommandError
 from llm_lab.jobs.access import build_ssh_config
-from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec
+from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec, Offer, OfferQuery, OfferSort
 
 app = DependentTyper(name="jobs", no_args_is_help=True, help="Run jobs on Vast.ai.")
 
@@ -60,6 +65,165 @@ def submit_job(manifest: ManifestArgument, orchestrator: JobOrchestratorDep, *, 
     spec = load_job_spec(manifest)
     instance_id = orchestrator.submit(spec, offer)
     typer.echo(instance_id)
+
+
+def parse_environment_pair(pair: str) -> tuple[str, str]:
+    match pair.partition("="):
+        case (name, "=", value) if name:
+            return name, value
+        case _:
+            raise CommandError(f"--env {pair!r} is not NAME=VALUE.")
+
+
+def build_run_spec(
+    name: str, image: str, command: list[str], timeout: str | None, env: list[str], secret: list[str], disk_gb: float
+) -> JobSpec:
+    match timeout:
+        case None:
+            limited = command
+        case str() if re.fullmatch(r"\d+(\.\d+)?[smhd]?", timeout):
+            limited = ["timeout", timeout, *command]
+        case str():
+            raise CommandError(f"--timeout {timeout!r} is not a duration such as 90, 90m, 2h or 1d.")
+        case _:
+            assert_never(timeout)
+    try:
+        return JobSpec.model_validate(
+            {
+                "name": name,
+                "image": image,
+                "command": limited,
+                "environment": dict(parse_environment_pair(pair) for pair in env),
+                "secret_environment": {variable: {"env": variable} for variable in secret},
+                "disk_gb": disk_gb,
+            }
+        )
+    except ValidationError as error:
+        problems = [f"  {'.'.join(str(part) for part in item['loc'])}: {item['msg']}" for item in error.errors()]
+        raise CommandError("\n".join(["The options do not make a valid job:", *problems])) from error
+
+
+type EnvironmentOption = Annotated[
+    list[str],
+    typer.Option(
+        "--env",
+        help="Env var NAME=VALUE. Repeatable.",
+        default_factory=list,
+        show_default=False,
+    ),
+]
+type SecretOption = Annotated[
+    list[str],
+    typer.Option(
+        "--secret",
+        help="Local env var to send as secret. Repeatable.",
+        default_factory=list,
+        show_default=False,
+    ),
+]
+type RunNameOption = Annotated[
+    str,
+    typer.Option(
+        "--name",
+        help="Job name. Default: run-<random>.",
+        default_factory=lambda: f"run-{token_hex(4)}",
+    ),
+]
+
+
+@app.command(
+    "run",
+    help="Pick GPU offer, run command, show log, destroy. Command after `--`.",
+    no_args_is_help=True,
+)
+def run_job(
+    command: Annotated[list[str], typer.Argument(help="Command.")],
+    orchestrator: JobOrchestratorDep,
+    picker: OfferPickerDep,
+    *,
+    image: Annotated[str, typer.Option("--image", help="Docker image.")],
+    name: RunNameOption,
+    env: EnvironmentOption,
+    secret: SecretOption,
+    gpu: Annotated[
+        str | None,
+        typer.Option(
+            "--gpu",
+            help="GPU model, e.g. RTX_4090. Comma list: any.",
+        ),
+    ] = None,
+    gpus: Annotated[int, typer.Option("--gpus", min=1, help="GPU count.")] = 1,
+    offer: Annotated[int | None, typer.Option("--offer", help="Offer ID. Skips search.")] = None,
+    best: Annotated[bool, typer.Option("--best", help="Take top offer. Skips list.")] = False,
+    limit: Annotated[int, typer.Option("--limit", min=1, help="Offers in list.")] = 20,
+    disk: Annotated[float, typer.Option("--disk", min=1, help="Disk GB.")] = 40,
+    timeout: Annotated[
+        str | None,
+        typer.Option(
+            "--timeout",
+            help="Max run time: 90, 90m, 2h, 1d.",
+        ),
+    ] = None,
+    min_reliability: Annotated[
+        float, typer.Option("--min-reliability", min=0, max=1, help="Min host reliability.")
+    ] = 0.98,
+    min_cuda: Annotated[float, typer.Option("--min-cuda", help="Min CUDA.")] = 13,
+    detach: Annotated[bool, typer.Option("--detach", help="Print instance ID, return. Instance stays.")] = False,
+    keep: Annotated[bool, typer.Option("--keep", help="Keep instance after. Costs until destroy.")] = False,
+) -> None:
+    spec = build_run_spec(name, image, command, timeout, env, secret, disk)
+    match gpu, offer:
+        case str(), None:
+            gpu_names = tuple(name.strip() for name in gpu.split(",") if name.strip())
+            if not gpu_names:
+                raise CommandError("--gpu names no GPU model.")
+            query = OfferQuery(gpu_names, gpus, disk, min_reliability, min_cuda, limit, OfferSort.price)
+            offers = orchestrator.find_offers(query)
+            match (
+                offers[0]
+                if best
+                else picker.pick(offers, lambda sort: orchestrator.find_offers(replace(query, sort=sort)))
+            ):
+                case None:
+                    raise CommandError("No offer selected. Nothing was rented.")
+                case Offer(offer_id=offer_id):
+                    pass
+                case _ as selected:
+                    assert_never(selected)
+        case None, int():
+            offer_id = offer
+        case _:
+            raise CommandError("Give exactly one of --gpu and --offer.")
+    instance_id = orchestrator.submit(spec, offer_id)
+    if detach:
+        typer.echo(instance_id)
+        return
+    typer.echo(f"Job {name} runs on instance {instance_id} from offer {offer_id}.", err=True)
+    try:
+        observation = orchestrator.follow(name, typer.echo)
+    except KeyboardInterrupt:
+        orchestrator.destroy(name)
+        typer.echo(f"Stopped. Destroyed instance {instance_id}.", err=True)
+        raise
+    except CommandError:
+        # Read failed. Command still runs, so keep instance.
+        typer.echo(
+            f"Instance {instance_id} still runs. Run `llm-lab jobs status {name}` and `llm-lab jobs destroy {name}`.",
+            err=True,
+        )
+        raise
+    if keep:
+        typer.echo(f"Kept instance {instance_id}. Run `llm-lab jobs destroy {name}` when you are done.", err=True)
+    else:
+        orchestrator.destroy(name)
+        typer.echo(f"Destroyed instance {instance_id}.", err=True)
+    match observation:
+        case Completed(exit_code=exit_code):
+            raise typer.Exit(exit_code)
+        case Halted(instance_state=instance_state):
+            raise CommandError(f"Instance {instance_id} stopped with state {instance_state} before the command ended.")
+        case _:
+            assert_never(observation)
 
 
 @app.command("schema", help="Print the JSON schema of job manifest files.")

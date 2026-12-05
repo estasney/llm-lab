@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import InstanceAccess, SshEndpoint
-from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec
+from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec, Offer, OfferQuery, OfferSort
 from llm_lab.settings import Settings
 
 
@@ -50,6 +50,67 @@ class InstancePage(BaseModel):
 
 class RequestedLog(BaseModel):
     result_url: str
+
+
+class VastOffer(BaseModel):
+    id: int
+    gpu_name: str
+    num_gpus: int
+    gpu_ram: float
+    dph_total: float
+    dlperf_per_dphtotal: float
+    reliability: float
+    geolocation: str | None = None
+    inet_down: float
+
+    def to_offer(self) -> Offer:
+        return Offer(
+            offer_id=self.id,
+            gpu_name=self.gpu_name,
+            num_gpus=self.num_gpus,
+            gpu_ram_gb=self.gpu_ram / 1024,
+            dph_total=self.dph_total,
+            perf_per_dollar=self.dlperf_per_dphtotal,
+            reliability=self.reliability,
+            geolocation=self.geolocation,
+            inet_down_mbps=self.inet_down,
+        )
+
+
+class OfferPage(BaseModel):
+    offers: list[VastOffer]
+
+
+def find_vast_order(sort: OfferSort) -> list[str]:
+    match sort:
+        case OfferSort.price:
+            return ["dph_total", "asc"]
+        case OfferSort.perf_per_dollar:
+            return ["dlperf_per_dphtotal", "desc"]
+        case OfferSort.reliability:
+            return ["reliability", "desc"]
+        case OfferSort.download:
+            return ["inet_down", "desc"]
+        case _:
+            assert_never(sort)
+
+
+def build_offer_search(query: OfferQuery) -> dict[str, object]:
+    # Same filters as README `vastai search offers`. CLI GPU names use _ for space.
+    return {
+        "type": "ondemand",
+        "limit": query.limit,
+        "verified": {"eq": True},
+        "rentable": {"eq": True},
+        "rented": {"eq": False},
+        "gpu_name": {"in": [name.replace("_", " ") for name in query.gpu_names]},
+        "num_gpus": {"eq": query.num_gpus},
+        "reliability": {"gte": query.min_reliability},
+        "direct_port_count": {"gte": 1},
+        "cuda_max_good": {"gte": query.min_cuda},
+        "allocated_storage": query.disk_gb,
+        "order": [find_vast_order(query.sort)],
+    }
 
 
 def label_job(job_name: str) -> str:
@@ -187,6 +248,20 @@ class VastInstanceProvider:
             case _:
                 return classify(instance_id, view.actual_status, None)
 
+    def find_offers(self, query: OfferQuery) -> list[Offer]:
+        response = self.call_api("POST", "/v0/bundles/", build_offer_search(query))
+        self.require_success(response)
+        return [offer.to_offer() for offer in OfferPage.model_validate_json(response.content).offers]
+
+    def read_log(self, instance_id: int) -> str | None:
+        requested = self.call_api(
+            "PUT", f"/v0/instances/request_logs/{instance_id}/", {"tail": str(self.settings.vast_log_tail_lines)}
+        )
+        if requested.is_client_error:
+            return None
+        self.require_success(requested)
+        return self.download_log(requested)
+
     def find_ssh_endpoint(self, instance_id: int) -> SshEndpoint | None:
         response = self.call_api("GET", f"/v0/instances/{instance_id}/", None)
         self.require_success(response)
@@ -232,13 +307,22 @@ class VastInstanceProvider:
                 self.require_success(response)
 
     def download_reported_exit_code(self, requested: httpx.Response) -> int | None:
+        match self.download_log(requested):
+            case None:
+                return None
+            case str() as log_text:
+                return read_exit_code(log_text)
+            case _ as log_text:
+                assert_never(log_text)
+
+    def download_log(self, requested: httpx.Response) -> str | None:
         log = self.send_with_retries(
             "GET", RequestedLog.model_validate_json(requested.content).result_url, {403, 404, 500, 502, 503, 504}
         )
         if log.status_code in {403, 404}:
             return None
         self.require_success(log)
-        return read_exit_code(log.text)
+        return log.text
 
     def authorize(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key.get_secret_value()}"}

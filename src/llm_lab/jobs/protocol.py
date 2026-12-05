@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveFloat, Tag, model_validator
@@ -114,3 +115,40 @@ class Completed:
 class Halted:
     instance_id: int
     instance_state: str
+
+
+class OfferSort(StrEnum):
+    """Offer sort. Price low first; others high first."""
+
+    price = "price"
+    perf_per_dollar = "perf_per_dollar"
+    reliability = "reliability"
+    download = "download"
+
+
+@dataclass(frozen=True)
+class OfferQuery:
+    """Offer filters and sort for `jobs run`."""
+
+    gpu_names: tuple[str, ...]
+    num_gpus: int
+    disk_gb: float
+    min_reliability: float
+    min_cuda: float
+    limit: int
+    sort: OfferSort
+
+
+@dataclass(frozen=True)
+class Offer:
+    """Offer row for `jobs run`."""
+
+    offer_id: int
+    gpu_name: str
+    num_gpus: int
+    gpu_ram_gb: float
+    dph_total: float
+    perf_per_dollar: float
+    reliability: float
+    geolocation: str | None
+    inet_down_mbps: float
