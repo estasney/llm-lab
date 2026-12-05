@@ -1073,33 +1073,28 @@ def test_cli_run_with_detach_prints_the_instance_and_keeps_it(workbench: Workben
 
 
 @pytest.mark.parametrize(
-    ("extra", "picker", "rented", "message"),
+    ("picker", "message"),
     [
-        (["--cheapest"], FakePicker(choice=1), [31], ""),
-        ([], FakePicker(choice=None), [], "Error: No offer selected. Nothing was rented.\n"),
-        ([], None, [], "Error: No terminal to select an offer in. Pass --offer <ID> or --cheapest.\n"),
+        (FakePicker(choice=None), "Error: No offer selected. Nothing was rented.\n"),
+        (None, "Error: No terminal to select an offer in. Pass --offer <ID>.\n"),
     ],
 )
-def test_cli_run_without_a_selection_rents_the_cheapest_offer_or_nothing(
-    workbench: Workbench, extra: list[str], picker: FakePicker | None, rented: list[int], message: str
+def test_cli_run_without_a_selection_rents_nothing(
+    workbench: Workbench, picker: FakePicker | None, message: str
 ) -> None:
     """
-    Arrange: a fake Vast.ai with two offers, and a picker that selects the second offer, a picker that cancels, or the
-        terminal picker without a terminal.
-    Act: run a command with --detach, and with --cheapest in the first case.
-    Assert: --cheapest rents the first offer without the picker; a cancel or a missing terminal rents nothing and
-        prints one error.
+    Arrange: a fake Vast.ai with two offers, and a picker that cancels or the terminal picker without a terminal.
+    Act: run a command with --detach.
+    Assert: nothing is rented, and the CLI prints one error.
     """
     result = CliRunner().invoke(
         build_cli(workbench.vast, picker),
-        ["jobs", "run", "--name", "train", "--image", "busybox", "--gpu", "RTX_4090", "--detach", *extra, "--", "true"],
+        ["jobs", "run", "--name", "train", "--image", "busybox", "--gpu", "RTX_4090", "--detach", "--", "true"],
         catch_exceptions=False,
     )
 
-    assert workbench.vast.rented_offers == rented
+    assert workbench.vast.rented_offers == []
     assert result.stderr == message
-    if picker is not None and extra:
-        assert picker.shown == []
 
 
 def test_offer_table_aligns_the_columns_and_names_an_unknown_location() -> None:

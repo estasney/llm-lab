@@ -118,7 +118,7 @@ class Halted:
 
 @dataclass(frozen=True)
 class OfferQuery:
-    """What `llm-lab jobs run` asks of a Vast.ai offer. Vast.ai rents the cheapest offer that matches."""
+    """What `llm-lab jobs run` asks of a Vast.ai offer. The matching offers come the lowest price first."""
 
     gpu_names: tuple[str, ...]
     num_gpus: int
