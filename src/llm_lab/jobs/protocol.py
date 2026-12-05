@@ -118,7 +118,7 @@ class Halted:
 
 
 class OfferSort(StrEnum):
-    """The order of the offers: the lowest price, or the highest performance per dollar, reliability or download."""
+    """Offer sort. Price low first; others high first."""
 
     price = "price"
     perf_per_dollar = "perf_per_dollar"
@@ -128,7 +128,7 @@ class OfferSort(StrEnum):
 
 @dataclass(frozen=True)
 class OfferQuery:
-    """What `llm-lab jobs run` asks of a Vast.ai offer, and the order of the matching offers."""
+    """Offer filters and sort for `jobs run`."""
 
     gpu_names: tuple[str, ...]
     num_gpus: int
@@ -141,7 +141,7 @@ class OfferQuery:
 
 @dataclass(frozen=True)
 class Offer:
-    """A Vast.ai offer as `llm-lab jobs run` shows it."""
+    """Offer row for `jobs run`."""
 
     offer_id: int
     gpu_name: str

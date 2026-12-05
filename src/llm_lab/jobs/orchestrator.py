@@ -31,7 +31,7 @@ class InstanceProvider(Protocol):
     def find_ssh_endpoint(self, instance_id: int) -> SshEndpoint | None: ...
 
     def find_offers(self, query: OfferQuery) -> list[Offer]:
-        """The offers that match the query, the lowest price first."""
+        """Matching offers, in query sort."""
         ...
 
     def read_log(self, instance_id: int) -> str | None: ...
@@ -59,8 +59,7 @@ def describe_missing_secret(name: str, source: SecretSource) -> str:
 
 
 def find_new_log_lines(shown: Sequence[str], tail: Sequence[str]) -> list[str]:
-    # Vast.ai returns the last lines of the log. The new lines follow the longest end of the shown lines that starts
-    # the tail.
+    # Vast gives log tail. New lines follow the overlap.
     overlap = next(
         (size for size in range(min(len(shown), len(tail)), 0, -1) if list(shown[-size:]) == list(tail[:size])), 0
     )
@@ -135,7 +134,7 @@ class JobOrchestrator:
                 return offers
 
     def follow(self, name: str, show: Callable[[str], None]) -> Completed | Halted:
-        """Show the new log lines of the job until its command reports an exit code or its instance stops."""
+        """Show new log lines until exit code or halt."""
         shown: list[str] = []
         while True:
             observation = self.observe(name)

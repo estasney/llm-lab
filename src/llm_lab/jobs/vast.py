@@ -96,9 +96,7 @@ def find_vast_order(sort: OfferSort) -> list[str]:
 
 
 def build_offer_search(query: OfferQuery) -> dict[str, object]:
-    # The filters are the ones that the README asks for in `vastai search offers`: a direct port for sshd and a driver
-    # that supports the CUDA version of the images. The Vast.ai CLI writes spaces in GPU names as underscores. The
-    # offer may have any of the GPU models.
+    # Same filters as README `vastai search offers`. CLI GPU names use _ for space.
     return {
         "type": "ondemand",
         "limit": query.limit,

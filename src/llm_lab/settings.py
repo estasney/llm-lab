@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     )
     job_poll_seconds: PositiveFloat = Field(
         default=15,
-        description="Delay in seconds between two reads of the instance and its log while `llm-lab jobs run` waits.",
+        description="Seconds between log reads in `jobs run`.",
         examples=[15],
     )
     job_access_dir: Path = Field(

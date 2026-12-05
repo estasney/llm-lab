@@ -107,7 +107,7 @@ type EnvironmentOption = Annotated[
     list[str],
     typer.Option(
         "--env",
-        help="Environment variable NAME=VALUE of the instance. Repeat for more.",
+        help="Env var NAME=VALUE. Repeatable.",
         default_factory=list,
         show_default=False,
     ),
@@ -116,7 +116,7 @@ type SecretOption = Annotated[
     list[str],
     typer.Option(
         "--secret",
-        help="Name of a local environment variable whose value the instance gets under the same name. Repeat for more.",
+        help="Local env var to send as secret. Repeatable.",
         default_factory=list,
         show_default=False,
     ),
@@ -125,7 +125,7 @@ type RunNameOption = Annotated[
     str,
     typer.Option(
         "--name",
-        help="Job name for status, ssh-config and destroy. The default is run- and 8 random hex digits.",
+        help="Job name. Default: run-<random>.",
         default_factory=lambda: f"run-{token_hex(4)}",
     ),
 ]
@@ -133,16 +133,15 @@ type RunNameOption = Annotated[
 
 @app.command(
     "run",
-    help="Select a Vast.ai offer with a GPU from a list, run a command on it, show its log, destroy the instance and "
-    "exit with the exit code of the command. Put the command after `--`.",
+    help="Pick GPU offer, run command, show log, destroy. Command after `--`.",
     no_args_is_help=True,
 )
 def run_job(
-    command: Annotated[list[str], typer.Argument(help="Command and its arguments.")],
+    command: Annotated[list[str], typer.Argument(help="Command.")],
     orchestrator: JobOrchestratorDep,
     picker: OfferPickerDep,
     *,
-    image: Annotated[str, typer.Option("--image", help="Docker image that runs the command.")],
+    image: Annotated[str, typer.Option("--image", help="Docker image.")],
     name: RunNameOption,
     env: EnvironmentOption,
     secret: SecretOption,
@@ -150,39 +149,27 @@ def run_job(
         str | None,
         typer.Option(
             "--gpu",
-            help="GPU model as Vast.ai names it, such as RTX_4090, L40S or H100_SXM. Separate models with commas to "
-            "accept any of them. The matching offers show in a list to select from.",
+            help="GPU model, e.g. RTX_4090. Comma list: any.",
         ),
     ] = None,
-    gpus: Annotated[int, typer.Option("--gpus", min=1, help="Number of GPUs.")] = 1,
-    offer: Annotated[
-        int | None, typer.Option("--offer", help="Vast.ai offer ID. Use it instead of --gpu, without the list.")
-    ] = None,
-    best: Annotated[
-        bool, typer.Option("--best", help="Rent the first offer of the list, the lowest price, without the list.")
-    ] = False,
-    limit: Annotated[int, typer.Option("--limit", min=1, help="Number of offers in the list.")] = 20,
-    disk: Annotated[float, typer.Option("--disk", min=1, help="Disk size in GB.")] = 40,
+    gpus: Annotated[int, typer.Option("--gpus", min=1, help="GPU count.")] = 1,
+    offer: Annotated[int | None, typer.Option("--offer", help="Offer ID. Skips search.")] = None,
+    best: Annotated[bool, typer.Option("--best", help="Take top offer. Skips list.")] = False,
+    limit: Annotated[int, typer.Option("--limit", min=1, help="Offers in list.")] = 20,
+    disk: Annotated[float, typer.Option("--disk", min=1, help="Disk GB.")] = 40,
     timeout: Annotated[
         str | None,
         typer.Option(
             "--timeout",
-            help="Maximum run time of the command, as the `timeout` program reads it: 90 (seconds), 90m, 2h or 1d. "
-            "The instance stops the command at the limit.",
+            help="Max run time: 90, 90m, 2h, 1d.",
         ),
     ] = None,
     min_reliability: Annotated[
-        float, typer.Option("--min-reliability", min=0, max=1, help="Lowest reliability score of the host.")
+        float, typer.Option("--min-reliability", min=0, max=1, help="Min host reliability.")
     ] = 0.98,
-    min_cuda: Annotated[
-        float, typer.Option("--min-cuda", help="Oldest CUDA version that the driver must support.")
-    ] = 13,
-    detach: Annotated[
-        bool, typer.Option("--detach", help="Print the instance ID and return. The instance stays up.")
-    ] = False,
-    keep: Annotated[
-        bool, typer.Option("--keep", help="Keep the instance after the command ends. It costs money until destroy.")
-    ] = False,
+    min_cuda: Annotated[float, typer.Option("--min-cuda", help="Min CUDA.")] = 13,
+    detach: Annotated[bool, typer.Option("--detach", help="Print instance ID, return. Instance stays.")] = False,
+    keep: Annotated[bool, typer.Option("--keep", help="Keep instance after. Costs until destroy.")] = False,
 ) -> None:
     spec = build_run_spec(name, image, command, timeout, env, secret, disk)
     match gpu, offer:
@@ -219,7 +206,7 @@ def run_job(
         typer.echo(f"Stopped. Destroyed instance {instance_id}.", err=True)
         raise
     except CommandError:
-        # A failed read of Vast.ai does not end the command on the instance, so the instance stays.
+        # Read failed. Command still runs, so keep instance.
         typer.echo(
             f"Instance {instance_id} still runs. Run `llm-lab jobs status {name}` and `llm-lab jobs destroy {name}`.",
             err=True,

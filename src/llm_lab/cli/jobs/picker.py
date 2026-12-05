@@ -14,8 +14,7 @@ from llm_lab.jobs.protocol import Offer, OfferSort
 
 class OfferPicker(Protocol):
     def pick(self, offers: Sequence[Offer], load: Callable[[OfferSort], Sequence[Offer]]) -> Offer | None:
-        """The offer that the user selects, or None when the user cancels. The offers come in price order, and
-        `load` finds the offers in another order."""
+        """Selected offer, or None. `load` re-fetches in another sort."""
         ...
 
 
@@ -23,8 +22,7 @@ type StyledText = list[tuple[str, str]]
 
 
 def format_offer_table(offers: Sequence[Offer], sort: OfferSort) -> tuple[str, list[StyledText]]:
-    """A header and one aligned row for each offer. Each cell of a row carries the style class of its color, and an
-    arrow in the header marks the column of the sort."""
+    """Header and aligned rows. Cells carry color class. Arrow marks sort."""
     match sort:
         case OfferSort.price:
             sorted_name, arrow = "$/hr", "↑"
@@ -44,7 +42,7 @@ def format_offer_table(offers: Sequence[Offer], sort: OfferSort) -> tuple[str, l
             ("", str(offer.offer_id)),
             ("class:gpu", f"{offer.num_gpus} x {offer.gpu_name}"),
             ("", f"{offer.gpu_ram_gb:.0f} GB"),
-            # A price within a quarter of the lowest price is green.
+            # Green: within 25% of lowest.
             (
                 "class:price-low" if offer.dph_total <= lowest_price * 1.25 else "class:price-high",
                 f"{offer.dph_total:.3f}",
@@ -68,10 +66,10 @@ def format_offer_table(offers: Sequence[Offer], sort: OfferSort) -> tuple[str, l
 
 
 class TerminalOfferPicker:
-    """Shows the offers as a list in the terminal. Arrow keys move, Enter selects, Ctrl+C or Escape cancels."""
+    """Offer list in terminal. Arrows move, Enter picks, Ctrl+C/Esc cancels, s sorts."""
 
     def __init__(self) -> None:
-        # The selected row takes its background from the first rule, and each cell keeps its own color.
+        # Row rule first: row gives background, cells keep color.
         self.style = Style(
             [
                 ("row-selected", "bg:#264f78 bold"),
