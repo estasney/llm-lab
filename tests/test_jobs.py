@@ -958,21 +958,21 @@ def test_cli_run_rents_the_cheapest_matching_offer_shows_the_log_destroys_the_in
 ) -> None:
     """
     Arrange: a fake Vast.ai with two offers, an instance that is loading and then running, and a log with an exit code.
-    Act: run a command with a GPU model, a timeout, an environment variable and a secret from a local variable.
-    Assert: the offer search asks for the GPU model with spaces, the GPU count, the disk, a direct port, CUDA 13 and the
+    Act: run a command with two GPU models, a timeout, an environment variable and a secret from a local variable.
+    Assert: the offer search asks for any of the GPU models with spaces, the GPU count, the disk, a direct port, CUDA 13 and the
         lowest price first; the first offer is rented with the command under `timeout`, the environment and the
         secret; stdout holds each log line one time; the instance is destroyed; and the CLI exits with the exit code
         of the command.
     """
     workbench.vast.log_text = f"step 1\nllm-lab-job-exit-code={exit_code}\n"
     monkeypatch.setenv("LOCAL_WANDB", "wandb-secret-value")
-    arguments = ["jobs", "run", "--name", "train", "--image", "ghcr.io/example/train:1", "--gpu", "RTX_4090"]
+    arguments = ["jobs", "run", "--name", "train", "--image", "ghcr.io/example/train:1", "--gpu", "RTX_4090, L40S"]
     arguments += ["--timeout", "2h", "--env", "SEED=1", "--secret", "LOCAL_WANDB", "--", "python", "train.py", "-x"]
 
     result = CliRunner().invoke(build_cli(workbench.vast), arguments, catch_exceptions=False)
 
     search = json.loads(next(r for r in workbench.vast.requests if r.url.path == "/api/v0/bundles/").content)
-    assert search["gpu_name"] == {"eq": "RTX 4090"}
+    assert search["gpu_name"] == {"in": ["RTX 4090", "L40S"]}
     assert (search["num_gpus"], search["allocated_storage"], search["order"]) == ({"eq": 1}, 40, [["dph_total", "asc"]])
     assert (search["direct_port_count"], search["cuda_max_good"]) == ({"gte": 1}, {"gte": 13})
     assert workbench.vast.rented_offers == [31]
@@ -987,7 +987,8 @@ def test_cli_run_rents_the_cheapest_matching_offer_shows_the_log_destroys_the_in
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (["--gpu", "H200"], "Error: No Vast.ai offer has 1 x H200, 40 GB of disk"),
+        (["--gpu", "H200,B200"], "Error: No Vast.ai offer has 1 x H200 or B200, 40 GB of disk"),
+        (["--gpu", " , "], "Error: --gpu names no GPU model.\n"),
         (["--gpu", "H200", "--offer", "11"], "Error: Give exactly one of --gpu and --offer.\n"),
         (["--offer", "11", "--timeout", "soon"], "Error: --timeout 'soon' is not a duration"),
         (["--offer", "11", "--env", "SEED"], "Error: --env 'SEED' is not NAME=VALUE.\n"),

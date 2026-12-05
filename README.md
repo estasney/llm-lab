@@ -96,7 +96,7 @@ Other query fields:
 llm-lab jobs run --image ghcr.io/estasney/llm-lab-unsloth:<tag> --gpu RTX_4090 --timeout 2h --secret HF_TOKEN -- python train.py
 ```
 
-1. The command finds the offer with the lowest price that has the GPU model of `--gpu`, the count of `--gpus`, the disk of `--disk`, a direct port, a reliability of `--min-reliability` or more and a driver for CUDA `--min-cuda` or newer. With `--offer`, it rents that offer instead.
+1. The command finds the offer with the lowest price that has a GPU model of `--gpu`, the count of `--gpus`, the disk of `--disk`, a direct port, a reliability of `--min-reliability` or more and a driver for CUDA `--min-cuda` or newer. `--gpu RTX_4090,L40S` accepts either model. With `--offer`, it rents that offer instead.
 2. It submits a job with the command, as `llm-lab jobs submit` does. `--env NAME=VALUE` sets a variable. `--secret NAME` sends the value of the local environment variable `NAME` under the same name. The job name is `--name`, or `run-` and 8 random hex digits.
 3. It prints the new log lines of the instance to stdout until the command reports its exit code. It reads the log every `LLM_LAB_JOB_POLL_SECONDS` seconds, 15 by default.
 4. It destroys the instance and exits with the exit code of the command.

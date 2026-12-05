@@ -145,7 +145,12 @@ def run_job(
     env: EnvironmentOption,
     secret: SecretOption,
     gpu: Annotated[
-        str | None, typer.Option("--gpu", help="GPU model as Vast.ai names it, such as RTX_4090, L40S or H100_SXM.")
+        str | None,
+        typer.Option(
+            "--gpu",
+            help="GPU model as Vast.ai names it, such as RTX_4090, L40S or H100_SXM. Separate models with commas to "
+            "rent the cheapest offer of any of them.",
+        ),
     ] = None,
     gpus: Annotated[int, typer.Option("--gpus", min=1, help="Number of GPUs.")] = 1,
     offer: Annotated[int | None, typer.Option("--offer", help="Vast.ai offer ID. Use it instead of --gpu.")] = None,
@@ -174,7 +179,10 @@ def run_job(
     spec = build_run_spec(name, image, command, timeout, env, secret, disk)
     match gpu, offer:
         case str(), None:
-            offer_id = orchestrator.find_offer(OfferQuery(gpu, gpus, disk, min_reliability, min_cuda))
+            gpu_names = tuple(name.strip() for name in gpu.split(",") if name.strip())
+            if not gpu_names:
+                raise CommandError("--gpu names no GPU model.")
+            offer_id = orchestrator.find_offer(OfferQuery(gpu_names, gpus, disk, min_reliability, min_cuda))
         case None, int():
             offer_id = offer
         case _:

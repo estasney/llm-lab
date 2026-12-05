@@ -120,7 +120,7 @@ class Halted:
 class OfferQuery:
     """What `llm-lab jobs run` asks of a Vast.ai offer. Vast.ai rents the cheapest offer that matches."""
 
-    gpu_name: str
+    gpu_names: tuple[str, ...]
     num_gpus: int
     disk_gb: float
     min_reliability: float

@@ -125,7 +125,7 @@ class JobOrchestrator:
         match self.provider.find_cheapest_offer(query):
             case None:
                 raise CommandError(
-                    f"No Vast.ai offer has {query.num_gpus} x {query.gpu_name}, {query.disk_gb:g} GB of disk, "
+                    f"No Vast.ai offer has {query.num_gpus} x {' or '.join(query.gpu_names)}, {query.disk_gb:g} GB of disk, "
                     f"reliability {query.min_reliability:g} or more and CUDA {query.min_cuda:g} or newer."
                 )
             case int() as offer_id:

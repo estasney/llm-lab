@@ -62,14 +62,15 @@ class OfferPage(BaseModel):
 
 def build_offer_search(query: OfferQuery) -> dict[str, object]:
     # The filters are the ones that the README asks for in `vastai search offers`: a direct port for sshd and a driver
-    # that supports the CUDA version of the images. The Vast.ai CLI writes spaces in GPU names as underscores.
+    # that supports the CUDA version of the images. The Vast.ai CLI writes spaces in GPU names as underscores. The
+    # offer may have any of the GPU models.
     return {
         "type": "ondemand",
         "limit": 1,
         "verified": {"eq": True},
         "rentable": {"eq": True},
         "rented": {"eq": False},
-        "gpu_name": {"eq": query.gpu_name.replace("_", " ")},
+        "gpu_name": {"in": [name.replace("_", " ") for name in query.gpu_names]},
         "num_gpus": {"eq": query.num_gpus},
         "reliability": {"gte": query.min_reliability},
         "direct_port_count": {"gte": 1},
