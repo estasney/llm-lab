@@ -114,3 +114,14 @@ class Completed:
 class Halted:
     instance_id: int
     instance_state: str
+
+
+@dataclass(frozen=True)
+class OfferQuery:
+    """What `llm-lab jobs run` asks of a Vast.ai offer. Vast.ai rents the cheapest offer that matches."""
+
+    gpu_name: str
+    num_gpus: int
+    disk_gb: float
+    min_reliability: float
+    min_cuda: float

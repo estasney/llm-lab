@@ -19,7 +19,7 @@ from llm_lab.cli import app
 from llm_lab.cli.jobs.deps import get_http_client
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import JobAccessStore, SshEndpoint, build_ssh_config
-from llm_lab.jobs.orchestrator import JobOrchestrator
+from llm_lab.jobs.orchestrator import JobOrchestrator, find_new_log_lines
 from llm_lab.jobs.protocol import (
     Absent,
     Active,
@@ -48,6 +48,7 @@ class FakeVast:
     fail_before: dict[tuple[str, str], Callable[[], httpx.Response]] = field(default_factory=dict)
     live_instances: dict[int, str] = field(default_factory=dict)
     rented_offers: list[int] = field(default_factory=list)
+    offers: list[int] = field(default_factory=lambda: [31, 32])
     requests: list[httpx.Request] = field(default_factory=list)
     ports: dict[str, list[dict[str, str]]] = field(
         default_factory=lambda: {"2222/tcp": [{"HostIp": "0.0.0.0", "HostPort": "41022"}]}
@@ -72,6 +73,8 @@ class FakeVast:
                 if failure := self.fail_before.get(("PUT", "asks")):
                     return failure()
                 return httpx.Response(200, json={"success": True, "new_contract": instance_id})
+            case "POST", ["api", "v0", "bundles"]:
+                return httpx.Response(200, json={"offers": [{"id": offer_id} for offer_id in self.offers]})
             case "PUT", ["api", "v0", "instances", "request_logs", instance_id]:
                 if failure := self.fail_before.get(("PUT", "request_logs")):
                     return failure()
@@ -151,7 +154,7 @@ def workbench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Workb
         sleeps.append,
     )
     secrets = FakeSecretReader([(build_spec().secret_environment["HF_TOKEN"], SecretStr("hf-secret-value"))])
-    yield Workbench(vast, JobOrchestrator(settings, provider, secrets, access), sleeps, access)
+    yield Workbench(vast, JobOrchestrator(settings, provider, secrets, access, sleeps.append), sleeps, access)
     get_settings.cache_clear()
     keyring.set_keyring(previous_keyring)
 
@@ -917,3 +920,110 @@ def test_committed_manifest_schema_matches_the_schema_command() -> None:
     assert run_cli(app, ["jobs", "schema"]) == committed, (
         "Expected schemas/job.schema.json to match the output of llm-lab jobs schema."
     )
+
+
+@pytest.mark.parametrize(
+    ("shown", "tail", "new"),
+    [
+        ([], ["a", "b"], ["a", "b"]),
+        (["a", "b"], ["a", "b"], []),
+        (["a", "b"], ["a", "b", "c"], ["c"]),
+        (["a", "b", "c"], ["b", "c", "d", "e"], ["d", "e"]),
+        (["a", "b"], ["x", "y"], ["x", "y"]),
+    ],
+)
+def test_new_log_lines_are_the_lines_after_the_shown_end_of_the_tail(
+    shown: list[str], tail: list[str], new: list[str]
+) -> None:
+    """
+    Arrange: the lines shown so far and a new tail of the log.
+    Act: find the new lines.
+    Assert: the new lines are the lines of the tail after the longest end of the shown lines that starts the tail.
+    """
+    assert find_new_log_lines(shown, tail) == new
+
+
+@pytest.fixture
+def fast_poll(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("LLM_LAB_JOB_POLL_SECONDS", "0.001")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.mark.usefixtures("fast_poll")
+@pytest.mark.parametrize("exit_code", [0, 7])
+def test_cli_run_rents_the_cheapest_matching_offer_shows_the_log_destroys_the_instance_and_exits_with_the_code(
+    workbench: Workbench, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    """
+    Arrange: a fake Vast.ai with two offers, an instance that is loading and then running, and a log with an exit code.
+    Act: run a command with a GPU model, a timeout, an environment variable and a secret from a local variable.
+    Assert: the offer search asks for the GPU model with spaces, the GPU count, the disk, a direct port, CUDA 13 and the
+        lowest price first; the first offer is rented with the command under `timeout`, the environment and the
+        secret; stdout holds each log line one time; the instance is destroyed; and the CLI exits with the exit code
+        of the command.
+    """
+    workbench.vast.log_text = f"step 1\nllm-lab-job-exit-code={exit_code}\n"
+    monkeypatch.setenv("LOCAL_WANDB", "wandb-secret-value")
+    arguments = ["jobs", "run", "--name", "train", "--image", "ghcr.io/example/train:1", "--gpu", "RTX_4090"]
+    arguments += ["--timeout", "2h", "--env", "SEED=1", "--secret", "LOCAL_WANDB", "--", "python", "train.py", "-x"]
+
+    result = CliRunner().invoke(build_cli(workbench.vast), arguments, catch_exceptions=False)
+
+    search = json.loads(next(r for r in workbench.vast.requests if r.url.path == "/api/v0/bundles/").content)
+    assert search["gpu_name"] == {"eq": "RTX 4090"}
+    assert (search["num_gpus"], search["allocated_storage"], search["order"]) == ({"eq": 1}, 40, [["dph_total", "asc"]])
+    assert (search["direct_port_count"], search["cuda_max_good"]) == ({"gte": 1}, {"gte": 13})
+    assert workbench.vast.rented_offers == [31]
+    rent = json.loads(next(r for r in workbench.vast.requests if r.url.path == "/api/v0/asks/31/").content)
+    assert "timeout 2h python train.py -x\n" in rent["args"][2]
+    assert (rent["env"]["SEED"], rent["env"]["LOCAL_WANDB"]) == ("1", "wandb-secret-value")
+    assert (result.exit_code, result.stdout) == (exit_code, f"step 1\nllm-lab-job-exit-code={exit_code}\n")
+    assert "Destroyed instance 9000." in result.stderr
+    assert workbench.vast.live_instances == {}
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (["--gpu", "H200"], "Error: No Vast.ai offer has 1 x H200, 40 GB of disk"),
+        (["--gpu", "H200", "--offer", "11"], "Error: Give exactly one of --gpu and --offer.\n"),
+        (["--offer", "11", "--timeout", "soon"], "Error: --timeout 'soon' is not a duration"),
+        (["--offer", "11", "--env", "SEED"], "Error: --env 'SEED' is not NAME=VALUE.\n"),
+        (["--offer", "11", "--name", "Bad/Name"], "Error: The options do not make a valid job:\n  name: "),
+    ],
+)
+def test_cli_run_rejects_bad_options_and_rents_nothing(workbench: Workbench, change: list[str], message: str) -> None:
+    """
+    Arrange: a fake Vast.ai without offers.
+    Act: run a command with options that find no offer or are not valid.
+    Assert: the CLI exits with code 1, prints one error that starts with the expected text, and rents nothing.
+    """
+    workbench.vast.offers = []
+
+    result = CliRunner().invoke(
+        build_cli(workbench.vast),
+        ["jobs", "run", "--image", "busybox", *change, "--", "true"],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith(message)
+    assert workbench.vast.rented_offers == []
+
+
+def test_cli_run_with_detach_prints_the_instance_and_keeps_it(workbench: Workbench) -> None:
+    """
+    Arrange: a fake Vast.ai.
+    Act: run a command with --offer and --detach.
+    Assert: stdout holds only the instance ID, and the instance is live.
+    """
+    result = CliRunner().invoke(
+        build_cli(workbench.vast),
+        ["jobs", "run", "--name", "train", "--image", "busybox", "--offer", "11", "--detach", "--", "true"],
+        catch_exceptions=False,
+    )
+
+    assert (result.exit_code, result.stdout) == (0, "9000\n")
+    assert workbench.vast.live_instances == {9000: "llm-lab-job-train"}

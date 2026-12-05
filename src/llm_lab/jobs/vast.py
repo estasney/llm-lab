@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import InstanceAccess, SshEndpoint
-from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec
+from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec, OfferQuery
 from llm_lab.settings import Settings
 
 
@@ -50,6 +50,33 @@ class InstancePage(BaseModel):
 
 class RequestedLog(BaseModel):
     result_url: str
+
+
+class OfferIdentity(BaseModel):
+    id: int
+
+
+class OfferPage(BaseModel):
+    offers: list[OfferIdentity]
+
+
+def build_offer_search(query: OfferQuery) -> dict[str, object]:
+    # The filters are the ones that the README asks for in `vastai search offers`: a direct port for sshd and a driver
+    # that supports the CUDA version of the images. The Vast.ai CLI writes spaces in GPU names as underscores.
+    return {
+        "type": "ondemand",
+        "limit": 1,
+        "verified": {"eq": True},
+        "rentable": {"eq": True},
+        "rented": {"eq": False},
+        "gpu_name": {"eq": query.gpu_name.replace("_", " ")},
+        "num_gpus": {"eq": query.num_gpus},
+        "reliability": {"gte": query.min_reliability},
+        "direct_port_count": {"gte": 1},
+        "cuda_max_good": {"gte": query.min_cuda},
+        "allocated_storage": query.disk_gb,
+        "order": [["dph_total", "asc"]],
+    }
 
 
 def label_job(job_name: str) -> str:
@@ -187,6 +214,21 @@ class VastInstanceProvider:
             case _:
                 return classify(instance_id, view.actual_status, None)
 
+    def find_cheapest_offer(self, query: OfferQuery) -> int | None:
+        response = self.call_api("POST", "/v0/bundles/", build_offer_search(query))
+        self.require_success(response)
+        offers = OfferPage.model_validate_json(response.content).offers
+        return offers[0].id if offers else None
+
+    def read_log(self, instance_id: int) -> str | None:
+        requested = self.call_api(
+            "PUT", f"/v0/instances/request_logs/{instance_id}/", {"tail": str(self.settings.vast_log_tail_lines)}
+        )
+        if requested.is_client_error:
+            return None
+        self.require_success(requested)
+        return self.download_log(requested)
+
     def find_ssh_endpoint(self, instance_id: int) -> SshEndpoint | None:
         response = self.call_api("GET", f"/v0/instances/{instance_id}/", None)
         self.require_success(response)
@@ -232,13 +274,22 @@ class VastInstanceProvider:
                 self.require_success(response)
 
     def download_reported_exit_code(self, requested: httpx.Response) -> int | None:
+        match self.download_log(requested):
+            case None:
+                return None
+            case str() as log_text:
+                return read_exit_code(log_text)
+            case _ as log_text:
+                assert_never(log_text)
+
+    def download_log(self, requested: httpx.Response) -> str | None:
         log = self.send_with_retries(
             "GET", RequestedLog.model_validate_json(requested.content).result_url, {403, 404, 500, 502, 503, 504}
         )
         if log.status_code in {403, 404}:
             return None
         self.require_success(log)
-        return read_exit_code(log.text)
+        return log.text
 
     def authorize(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key.get_secret_value()}"}

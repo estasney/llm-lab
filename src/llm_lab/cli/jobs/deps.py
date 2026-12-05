@@ -37,7 +37,7 @@ type JobAccessStoreDep = Annotated[JobAccessStore, Depends(get_job_access_store)
 def get_job_orchestrator(
     settings: SettingsDep, provider: InstanceProviderDep, access: JobAccessStoreDep
 ) -> JobOrchestrator:
-    return JobOrchestrator(settings, provider, LocalSecretReader(), access)
+    return JobOrchestrator(settings, provider, LocalSecretReader(), access, time.sleep)
 
 
 type JobOrchestratorDep = Annotated[JobOrchestrator, Depends(get_job_orchestrator)]
