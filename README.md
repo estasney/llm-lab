@@ -142,6 +142,27 @@ A notebook session is a job whose command is `jupyter-lab`. Each image holds Jup
 
 PyCharm and VS Code can also connect to the URL from step 4 as a remote Jupyter server. The notebook files then stay on your machine, and the cells run on the instance.
 
+## Hugging Face Jobs
+
+`llm-lab hf` runs the command of a job manifest on [Hugging Face Jobs](https://huggingface.co/docs/huggingface_hub/guides/jobs). It uses the same manifest as `llm-lab jobs`, so any command of a manifest runs there, not only `uv run` scripts. Hugging Face selects the machine by a flavor, so the command needs no offer ID and no SSH.
+
+- `llm-lab hf submit <manifest> --flavor <flavor> [--timeout <time>]` starts the job and prints the HF job ID. It refuses a job name that has a scheduling or running HF job.
+- `llm-lab hf status <name>` prints `absent` or `<stage> job=<ID>`, with `message=<text>` when Hugging Face gives one. The stage is `scheduling`, `running`, `completed`, `error`, `canceled` or `deleted`. Hugging Face keeps finished jobs, so the line is about the active job, or else about the newest job of the name.
+- `llm-lab hf logs <name> [--follow]` prints the log of that job.
+- `llm-lab hf cancel <name>` cancels each active HF job of the name.
+
+Differences from Vast.ai:
+
+- The manifest needs a `command`. The job ends when the command exits, and Hugging Face bills by the minute until then.
+- Without `--timeout`, Hugging Face stops the job after 30 minutes. Give a value in seconds or with a unit, as in `90m` or `2h`.
+- `disk_gb` has no effect. The flavor sets the disk.
+- The `after_command` runs in the same shell after the command. The job ends with the exit code of the command, so an exit code other than 0 gives the stage `error`.
+- `secret_environment` values go to Hugging Face as job secrets, which Hugging Face stores encrypted. `environment` values are visible in the job details.
+- The image must be one that Hugging Face can pull, such as a public image on Docker Hub or `ghcr.io`.
+- `hf jobs hardware` lists the flavors and their prices.
+
+Authentication uses the Hugging Face token of `HF_TOKEN` or of `hf auth login`. The jobs run in the namespace of that token. Set `LLM_LAB_HF_NAMESPACE` to run them in an organization.
+
 ## Setup
 
 1. Install the tool with `uv tool install llm-lab-runtime`, or run `uv sync` in a clone of this repository.

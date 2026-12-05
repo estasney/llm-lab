@@ -47,6 +47,12 @@ class Settings(BaseSettings):
         description="Port of the SSH server in the container of a job. Vast.ai maps it to a public port.",
         examples=[2222],
     )
+    hf_namespace: str | None = Field(
+        default=None,
+        description="Hugging Face user or organization that runs the jobs of `llm-lab hf`. "
+        "Without a value, the jobs run in the namespace of the Hugging Face token.",
+        examples=["my-org"],
+    )
     job_access_dir: Path = Field(
         default_factory=lambda: Path.home() / ".local" / "state" / "llm-lab" / "access",
         description="Directory that holds the throwaway SSH key and the pinned host key of each job. "

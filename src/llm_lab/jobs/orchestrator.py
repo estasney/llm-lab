@@ -50,6 +50,22 @@ def describe_missing_secret(name: str, source: SecretSource) -> str:
             assert_never(source)
 
 
+def read_job_secrets(spec: JobSpec, reader: SecretReader) -> dict[str, SecretStr]:
+    secrets: dict[str, SecretStr] = {}
+    missing: list[str] = []
+    for name, source in spec.secret_environment.items():
+        match reader.read(source):
+            case SecretStr() as secret:
+                secrets[name] = secret
+            case None:
+                missing.append(describe_missing_secret(name, source))
+            case _ as secret:
+                assert_never(secret)
+    if missing:
+        raise CommandError("\n".join(missing))
+    return secrets
+
+
 class AccessKeyStore(Protocol):
     def create(self, job_name: str) -> InstanceAccess: ...
 
@@ -70,7 +86,7 @@ class JobOrchestrator:
         self.access_keys = access_keys
 
     def submit(self, spec: JobSpec, offer_id: int) -> int:
-        secrets = self.read_secrets(spec)
+        secrets = read_job_secrets(spec, self.secret_reader)
         match self.provider.find_instances(spec.name):
             case []:
                 pass
@@ -89,21 +105,6 @@ class JobOrchestrator:
             if not rented:
                 self.destroy(spec.name)
         return instance_id
-
-    def read_secrets(self, spec: JobSpec) -> dict[str, SecretStr]:
-        secrets: dict[str, SecretStr] = {}
-        missing: list[str] = []
-        for name, source in spec.secret_environment.items():
-            match self.secret_reader.read(source):
-                case SecretStr() as secret:
-                    secrets[name] = secret
-                case None:
-                    missing.append(describe_missing_secret(name, source))
-                case _ as secret:
-                    assert_never(secret)
-        if missing:
-            raise CommandError("\n".join(missing))
-        return secrets
 
     def observe(self, name: str) -> Absent | Active | Completed | Halted:
         match self.find_instance(name):
