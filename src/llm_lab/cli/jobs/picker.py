@@ -81,8 +81,8 @@ class TerminalOfferPicker:
         def render() -> StyleAndTextTuples:
             fragments: StyleAndTextTuples = [
                 ("class:qmark", "? "),
-                ("class:title", "Select an offer, the lowest price first. "),
-                ("class:hint", "(arrow keys, Enter)\n"),
+                ("class:title", "Pick offer "),
+                ("class:hint", "↑↓ Enter\n"),
                 ("class:header", f"   {header}\n"),
             ]
             for position, row in enumerate(rows):
