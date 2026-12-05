@@ -158,7 +158,7 @@ Differences from Vast.ai:
 - `disk_gb` has no effect. The flavor sets the disk.
 - The `after_command` runs in the same shell after the command. The job ends with the exit code of the command, so an exit code other than 0 gives the stage `error`.
 - `secret_environment` values go to Hugging Face as job secrets, which Hugging Face stores encrypted. `environment` values are visible in the job details.
-- The image must be one that Hugging Face can pull, such as a public image on Docker Hub or `ghcr.io`.
+- The image must be one that Hugging Face can pull. The Hugging Face documentation names Docker Hub images and Spaces. Check that it pulls the `ghcr.io` images of llm-lab before a long run.
 - `hf jobs hardware` lists the flavors and their prices.
 
 Authentication uses the Hugging Face token of `HF_TOKEN` or of `hf auth login`. The jobs run in the namespace of that token. Set `LLM_LAB_HF_NAMESPACE` to run them in an organization.
