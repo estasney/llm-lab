@@ -31,6 +31,7 @@ from llm_lab.jobs.protocol import (
     KeyringItem,
     KeyringSecretSource,
     Offer,
+    OfferSort,
     SecretSource,
 )
 from llm_lab.jobs.vast import VastInstanceProvider
@@ -58,6 +59,7 @@ class FakeVast:
                 "num_gpus": 1,
                 "gpu_ram": 24564,
                 "dph_total": 0.31,
+                "dlperf_per_dphtotal": 280.4,
                 "reliability": 0.991,
                 "geolocation": "Norway, NO",
                 "inet_down": 812.4,
@@ -68,6 +70,7 @@ class FakeVast:
                 "num_gpus": 1,
                 "gpu_ram": 46068,
                 "dph_total": 0.52,
+                "dlperf_per_dphtotal": 190.0,
                 "reliability": 0.985,
                 "geolocation": None,
                 "inet_down": 95.0,
@@ -189,7 +192,11 @@ class FakePicker:
     choice: int | None
     shown: list[list[int]] = field(default_factory=list)
 
-    def pick(self, offers: Sequence[Offer]) -> Offer | None:
+    sort: OfferSort | None = None
+
+    def pick(self, offers: Sequence[Offer], load: Callable[[OfferSort], Sequence[Offer]]) -> Offer | None:
+        if self.sort is not None:
+            offers = load(self.sort)
         self.shown.append([offer.offer_id for offer in offers])
         return None if self.choice is None else offers[self.choice]
 
@@ -1135,18 +1142,21 @@ def test_offer_table_aligns_the_columns_and_names_an_unknown_location() -> None:
         low price is green and the high price yellow, and the reliability under 0.99 is red.
     """
     offers = [
-        Offer(31, "RTX 4090", 1, 24, 0.31, 0.991, "Norway, NO", 812.4),
-        Offer(1234, "H100 SXM", 8, 80, 17.5, 0.98, None, 95),
+        Offer(31, "RTX 4090", 1, 24, 0.31, 280.4, 0.991, "Norway, NO", 812.4),
+        Offer(1234, "H100 SXM", 8, 80, 17.5, 90, 0.98, None, 95),
     ]
 
-    header, rows = format_offer_table(offers)
+    header, rows = format_offer_table(offers, OfferSort.price)
 
     assert [header, *("".join(text for _, text in row).rstrip() for row in rows)] == [
-        "ID    GPU           VRAM   $/hr ↑  Reliab.  Location    Down",
-        "31    1 x RTX 4090  24 GB  0.310   0.991    Norway, NO  812 Mb/s",
-        "1234  8 x H100 SXM  80 GB  17.500  0.980    unknown     95 Mb/s",
+        "ID    GPU           VRAM   $/hr ↑  Perf/$  Reliab.  Location    Down",
+        "31    1 x RTX 4090  24 GB  0.310   280     0.991    Norway, NO  812 Mb/s",
+        "1234  8 x H100 SXM  80 GB  17.500  90      0.980    unknown     95 Mb/s",
     ]
-    assert [[style for style, _ in row][3:5] for row in rows] == [
+    assert format_offer_table(offers, OfferSort.perf_per_dollar)[0].startswith(
+        "ID    GPU           VRAM   $/hr    Perf/$ ↓"
+    )
+    assert [[style for style, _ in row][3:6:2] for row in rows] == [
         ["class:price-low", ""],
         ["class:price-high", "class:reliability-low"],
     ]
@@ -1159,3 +1169,28 @@ def test_terminal_picker_style_is_valid() -> None:
     Assert: prompt_toolkit accepts each color of its style.
     """
     assert TerminalOfferPicker().style.style_rules
+
+
+def test_cli_run_picker_loads_the_offers_again_in_another_order(workbench: Workbench) -> None:
+    """
+    Arrange: a fake Vast.ai with two offers, and a picker that changes the sort to performance per dollar and selects
+        the first offer of the new order.
+    Act: run a command with --detach.
+    Assert: the second search asks for the highest performance per dollar first with the same filters, and the
+        first offer of that search is rented.
+    """
+    picker = FakePicker(choice=0, sort=OfferSort.perf_per_dollar)
+    workbench.vast.offers.reverse()
+
+    CliRunner().invoke(
+        build_cli(workbench.vast, picker),
+        ["jobs", "run", "--name", "train", "--image", "busybox", "--gpu", "RTX_4090", "--detach", "--", "true"],
+        catch_exceptions=False,
+    )
+
+    first, second = [json.loads(r.content) for r in workbench.vast.requests if r.url.path == "/api/v0/bundles/"]
+    assert (first["order"], second["order"]) == ([["dph_total", "asc"]], [["dlperf_per_dphtotal", "desc"]])
+    assert {key: value for key, value in first.items() if key != "order"} == {
+        key: value for key, value in second.items() if key != "order"
+    }
+    assert workbench.vast.rented_offers == [32]

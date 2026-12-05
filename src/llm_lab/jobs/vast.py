@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import InstanceAccess, SshEndpoint
-from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec, Offer, OfferQuery
+from llm_lab.jobs.protocol import Active, Completed, Halted, JobSpec, Offer, OfferQuery, OfferSort
 from llm_lab.settings import Settings
 
 
@@ -58,6 +58,7 @@ class VastOffer(BaseModel):
     num_gpus: int
     gpu_ram: float
     dph_total: float
+    dlperf_per_dphtotal: float
     reliability: float
     geolocation: str | None = None
     inet_down: float
@@ -69,6 +70,7 @@ class VastOffer(BaseModel):
             num_gpus=self.num_gpus,
             gpu_ram_gb=self.gpu_ram / 1024,
             dph_total=self.dph_total,
+            perf_per_dollar=self.dlperf_per_dphtotal,
             reliability=self.reliability,
             geolocation=self.geolocation,
             inet_down_mbps=self.inet_down,
@@ -77,6 +79,20 @@ class VastOffer(BaseModel):
 
 class OfferPage(BaseModel):
     offers: list[VastOffer]
+
+
+def find_vast_order(sort: OfferSort) -> list[str]:
+    match sort:
+        case OfferSort.price:
+            return ["dph_total", "asc"]
+        case OfferSort.perf_per_dollar:
+            return ["dlperf_per_dphtotal", "desc"]
+        case OfferSort.reliability:
+            return ["reliability", "desc"]
+        case OfferSort.download:
+            return ["inet_down", "desc"]
+        case _:
+            assert_never(sort)
 
 
 def build_offer_search(query: OfferQuery) -> dict[str, object]:
@@ -95,7 +111,7 @@ def build_offer_search(query: OfferQuery) -> dict[str, object]:
         "direct_port_count": {"gte": 1},
         "cuda_max_good": {"gte": query.min_cuda},
         "allocated_storage": query.disk_gb,
-        "order": [["dph_total", "asc"]],
+        "order": [find_vast_order(query.sort)],
     }
 
 

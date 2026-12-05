@@ -1,5 +1,6 @@
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from secrets import token_hex
 from typing import Annotated, assert_never
@@ -14,7 +15,7 @@ from llm_lab.cli.jobs.deps import JobAccessStoreDep, JobOrchestratorDep, OfferPi
 from llm_lab.cli.yaml_files import reading_yaml_file
 from llm_lab.errors import CommandError
 from llm_lab.jobs.access import build_ssh_config
-from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec, Offer, OfferQuery
+from llm_lab.jobs.protocol import Absent, Active, Completed, Halted, JobSpec, Offer, OfferQuery, OfferSort
 
 app = DependentTyper(name="jobs", no_args_is_help=True, help="Run jobs on Vast.ai.")
 
@@ -189,8 +190,13 @@ def run_job(
             gpu_names = tuple(name.strip() for name in gpu.split(",") if name.strip())
             if not gpu_names:
                 raise CommandError("--gpu names no GPU model.")
-            offers = orchestrator.find_offers(OfferQuery(gpu_names, gpus, disk, min_reliability, min_cuda, limit))
-            match offers[0] if best else picker.pick(offers):
+            query = OfferQuery(gpu_names, gpus, disk, min_reliability, min_cuda, limit, OfferSort.price)
+            offers = orchestrator.find_offers(query)
+            match (
+                offers[0]
+                if best
+                else picker.pick(offers, lambda sort: orchestrator.find_offers(replace(query, sort=sort)))
+            ):
                 case None:
                     raise CommandError("No offer selected. Nothing was rented.")
                 case Offer(offer_id=offer_id):

@@ -97,7 +97,7 @@ llm-lab jobs run --image ghcr.io/estasney/llm-lab-unsloth:<tag> --gpu RTX_4090 -
 ```
 
 1. The command finds the offers that have a GPU model of `--gpu`, the count of `--gpus`, the disk of `--disk`, a direct port, a reliability of `--min-reliability` or more and a driver for CUDA `--min-cuda` or newer. `--gpu RTX_4090,L40S` accepts either model.
-2. It shows the matching offers in a list, the lowest price first: ID, GPU, VRAM, price per hour, reliability, location and download speed. `--limit` sets the number of offers, 20 by default. Move with the arrow keys and press Enter to rent the selected offer. Ctrl+C rents nothing.
+2. It shows the matching offers in a list, the lowest price first: ID, GPU, VRAM, price per hour, performance per dollar, reliability, location and download speed. `--limit` sets the number of offers, 20 by default. Move with the arrow keys and press Enter to rent the selected offer. Ctrl+C rents nothing. `s` changes the order to performance per dollar, reliability, download speed and back to price. Each change asks Vast.ai again.
    - `--offer <ID>` rents that offer without a search and without the list.
    - `--best` rents the first offer of the list without the list.
    - Without a terminal, the command fails unless you give `--offer` or `--best`.

@@ -1,5 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Annotated, Self
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveFloat, Tag, model_validator
@@ -116,9 +117,18 @@ class Halted:
     instance_state: str
 
 
+class OfferSort(StrEnum):
+    """The order of the offers: the lowest price, or the highest performance per dollar, reliability or download."""
+
+    price = "price"
+    perf_per_dollar = "perf_per_dollar"
+    reliability = "reliability"
+    download = "download"
+
+
 @dataclass(frozen=True)
 class OfferQuery:
-    """What `llm-lab jobs run` asks of a Vast.ai offer. The matching offers come the lowest price first."""
+    """What `llm-lab jobs run` asks of a Vast.ai offer, and the order of the matching offers."""
 
     gpu_names: tuple[str, ...]
     num_gpus: int
@@ -126,6 +136,7 @@ class OfferQuery:
     min_reliability: float
     min_cuda: float
     limit: int
+    sort: OfferSort
 
 
 @dataclass(frozen=True)
@@ -137,6 +148,7 @@ class Offer:
     num_gpus: int
     gpu_ram_gb: float
     dph_total: float
+    perf_per_dollar: float
     reliability: float
     geolocation: str | None
     inet_down_mbps: float
