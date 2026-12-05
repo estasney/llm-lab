@@ -157,6 +157,9 @@ def run_job(
     offer: Annotated[
         int | None, typer.Option("--offer", help="Vast.ai offer ID. Use it instead of --gpu, without the list.")
     ] = None,
+    best: Annotated[
+        bool, typer.Option("--best", help="Rent the first offer of the list, the lowest price, without the list.")
+    ] = False,
     limit: Annotated[int, typer.Option("--limit", min=1, help="Number of offers in the list.")] = 20,
     disk: Annotated[float, typer.Option("--disk", min=1, help="Disk size in GB.")] = 40,
     timeout: Annotated[
@@ -187,7 +190,7 @@ def run_job(
             if not gpu_names:
                 raise CommandError("--gpu names no GPU model.")
             offers = orchestrator.find_offers(OfferQuery(gpu_names, gpus, disk, min_reliability, min_cuda, limit))
-            match picker.pick(offers):
+            match offers[0] if best else picker.pick(offers):
                 case None:
                     raise CommandError("No offer selected. Nothing was rented.")
                 case Offer(offer_id=offer_id):

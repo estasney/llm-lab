@@ -1076,7 +1076,7 @@ def test_cli_run_with_detach_prints_the_instance_and_keeps_it(workbench: Workben
     ("picker", "message"),
     [
         (FakePicker(choice=None), "Error: No offer selected. Nothing was rented.\n"),
-        (None, "Error: No terminal to select an offer in. Pass --offer <ID>.\n"),
+        (None, "Error: No terminal to select an offer in. Pass --offer <ID> or --best.\n"),
     ],
 )
 def test_cli_run_without_a_selection_rents_nothing(
@@ -1095,6 +1095,36 @@ def test_cli_run_without_a_selection_rents_nothing(
 
     assert workbench.vast.rented_offers == []
     assert result.stderr == message
+
+
+def test_cli_run_with_best_rents_the_first_offer_of_the_list_without_the_picker(workbench: Workbench) -> None:
+    """
+    Arrange: a fake Vast.ai with two offers, and a picker that would select the second offer.
+    Act: run a command with --best and --detach.
+    Assert: the first offer is rented, and the picker shows nothing.
+    """
+    picker = FakePicker(choice=1)
+
+    result = CliRunner().invoke(
+        build_cli(workbench.vast, picker),
+        [
+            "jobs",
+            "run",
+            "--name",
+            "train",
+            "--image",
+            "busybox",
+            "--gpu",
+            "RTX_4090",
+            "--best",
+            "--detach",
+            "--",
+            "true",
+        ],
+        catch_exceptions=False,
+    )
+
+    assert (result.exit_code, workbench.vast.rented_offers, picker.shown) == (0, [31], [])
 
 
 def test_offer_table_aligns_the_columns_and_names_an_unknown_location() -> None:

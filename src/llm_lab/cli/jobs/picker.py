@@ -42,7 +42,7 @@ class TerminalOfferPicker:
 
     def pick(self, offers: Sequence[Offer]) -> Offer | None:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            raise CommandError("No terminal to select an offer in. Pass --offer <ID>.")
+            raise CommandError("No terminal to select an offer in. Pass --offer <ID> or --best.")
         header, rows = format_offer_table(offers)
         choices = [questionary.Choice(title=row, value=index) for index, row in enumerate(rows)]
         selected: int | None = questionary.select(
