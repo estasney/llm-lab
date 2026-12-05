@@ -1,8 +1,12 @@
 import sys
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, assert_never
 
-import questionary
+from prompt_toolkit.application import Application
+from prompt_toolkit.formatted_text import StyleAndTextTuples
+from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
+from prompt_toolkit.layout import FormattedTextControl, Layout, Window
+from prompt_toolkit.styles import Style
 
 from llm_lab.errors import CommandError
 from llm_lab.jobs.protocol import Offer
@@ -49,21 +53,18 @@ def format_offer_table(offers: Sequence[Offer]) -> tuple[str, list[StyledText]]:
 
 
 class TerminalOfferPicker:
-    """Shows the offers as a list in the terminal. Arrow keys move, Enter selects, Ctrl+C cancels.
-
-    questionary does not apply its highlighted style to a row with colored cells, so the pointer marks the row.
-    """
+    """Shows the offers as a list in the terminal. Arrow keys move, Enter selects, Ctrl+C or Escape cancels."""
 
     def __init__(self) -> None:
-        self.style = questionary.Style(
+        # The selected row takes its background from the first rule, and each cell keeps its own color.
+        self.style = Style(
             [
+                ("row-selected", "bg:#264f78 bold"),
                 ("qmark", "fg:ansicyan bold"),
-                ("question", "bold"),
-                ("instruction", "fg:ansibrightblack"),
-                ("separator", "fg:ansibrightblack"),
+                ("title", "bold"),
+                ("hint", "fg:ansibrightblack"),
+                ("header", "fg:ansibrightblack"),
                 ("pointer", "fg:ansicyan bold"),
-                ("selected", "fg:ansicyan bold"),
-                ("answer", "fg:ansicyan bold"),
                 ("gpu", "bold"),
                 ("price-low", "fg:ansigreen"),
                 ("price-high", "fg:ansiyellow"),
@@ -75,15 +76,53 @@ class TerminalOfferPicker:
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise CommandError("No terminal to select an offer in. Pass --offer <ID> or --best.")
         header, rows = format_offer_table(offers)
-        choices: list[questionary.Choice | questionary.Separator] = [
-            questionary.Separator(header),
-            *(questionary.Choice(title=row, value=index) for index, row in enumerate(rows)),
-        ]
-        selected: int | None = questionary.select(
-            "Select an offer, the lowest price first.",
-            choices=choices,
-            instruction="(arrow keys, Enter)",
-            pointer="❯",
+        pointed = 0
+
+        def render() -> StyleAndTextTuples:
+            fragments: StyleAndTextTuples = [
+                ("class:qmark", "? "),
+                ("class:title", "Select an offer, the lowest price first. "),
+                ("class:hint", "(arrow keys, Enter)\n"),
+                ("class:header", f"   {header}\n"),
+            ]
+            for position, row in enumerate(rows):
+                row_style = "class:row-selected " if position == pointed else ""
+                fragments.append((f"{row_style}class:pointer", " ❯ " if position == pointed else "   "))
+                fragments.extend((f"{row_style}{style}", text) for style, text in row)
+                fragments.append(("", "\n"))
+            return fragments[:-1]
+
+        bindings = KeyBindings()
+
+        @bindings.add("up")
+        def move_up(event: KeyPressEvent) -> None:
+            nonlocal pointed
+            pointed = (pointed - 1) % len(rows)
+
+        @bindings.add("down")
+        def move_down(event: KeyPressEvent) -> None:
+            nonlocal pointed
+            pointed = (pointed + 1) % len(rows)
+
+        @bindings.add("enter")
+        def select(event: KeyPressEvent) -> None:
+            event.app.exit(result=pointed)
+
+        @bindings.add("c-c")
+        @bindings.add("escape")
+        def cancel(event: KeyPressEvent) -> None:
+            event.app.exit(result=None)
+
+        application: Application[int | None] = Application(
+            layout=Layout(Window(FormattedTextControl(render, show_cursor=False))),
+            key_bindings=bindings,
             style=self.style,
-        ).ask()
-        return None if selected is None else offers[selected]
+            erase_when_done=True,
+        )
+        match application.run():
+            case None:
+                return None
+            case int() as selected:
+                return offers[selected]
+            case _ as selected:
+                assert_never(selected)
