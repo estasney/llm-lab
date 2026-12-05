@@ -4,15 +4,26 @@ version = "0.4.0"
 description = "Run jobs on rented Vast.ai instances and manage their lifecycle."
 requires-python = ">=3.12"
 dependencies = [
-    "cryptography>=50.0.2",
-    "httpx>=0.28.1",
-    "keyring>=25.7.0",
-    "prompt-toolkit>=3.0.53",
-    "pydantic>=2.14.4",
-    "pydantic-settings>=2.16.3",
-    "pyyaml>=6.0.4",
-    "typer>=0.29.2",
+    "cryptography>=51.0.1,<52.0.0",
+    "httpx>=0.29.0,<0.30.0",
+    "keyring>=25.7.0,<26.0.0",
+    "prompt-toolkit>=3.0.53,<4.0.0",
+    "pydantic>=2.14.4,<3.0.0",
+    "pydantic-settings>=2.16.4,<3.0.0",
+    "pyyaml>=6.0.4,<7.0.0",
+    "typer>=0.29.3,<0.30.0",
 ]
+
+
+[dependency-groups]
+dev = [
+    "ast-grep-cli>=0.51.3,<0.52.0",
+    "basedpyright>=1.40.2,<2.0.0",
+    "pytest>=9.2.0,<10.0.0",
+    "ruff>=0.17.6,<0.18.0",
+    "types-pyyaml>=6.0.12.20261122,<7.0.0.0",
+]
+
 
 [project.scripts]
 llm-lab = "llm_lab.cli:app"
@@ -21,17 +32,11 @@ llm-lab = "llm_lab.cli:app"
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
 
+[tool.uv]
+add-bounds = "major"
+
 [tool.uv.build-backend]
 module-name = "llm_lab"
-
-[dependency-groups]
-dev = [
-    "ast-grep-cli>=0.51.2",
-    "basedpyright>=1.40.2",
-    "pytest>=9.1.1,<9.2",
-    "ruff>=0.17.6",
-    "types-pyyaml>=6.0.12.20261122",
-]
 
 [tool.pytest]
 minversion = "9.1"
