@@ -90,26 +90,26 @@ Other query fields:
 
 ## Run one command
 
-`llm-lab jobs run` runs one command on Vast.ai without a manifest and without an offer ID. Put the command after `--`:
+No manifest. No offer ID. Command after `--`.
 
 ```shell
-llm-lab jobs run --image ghcr.io/estasney/llm-lab-unsloth:<tag> --gpu RTX_4090 --timeout 2h --secret HF_TOKEN -- python train.py
+llm-lab jobs run --image ghcr.io/estasney/llm-lab-unsloth:<tag> --gpu RTX_4090,L40S --timeout 2h --secret HF_TOKEN -- python train.py
 ```
 
-1. The command finds the offers that have a GPU model of `--gpu`, the count of `--gpus`, the disk of `--disk`, a direct port, a reliability of `--min-reliability` or more and a driver for CUDA `--min-cuda` or newer. `--gpu RTX_4090,L40S` accepts either model.
-2. It shows the matching offers in a list, the lowest price first: ID, GPU, VRAM, price per hour, performance per dollar, reliability, location and download speed. `--limit` sets the number of offers, 20 by default. Move with the arrow keys and press Enter to rent the selected offer. Ctrl+C rents nothing. `s` changes the order to performance per dollar, reliability, download speed and back to price. Each change asks Vast.ai again.
-   - `--offer <ID>` rents that offer without a search and without the list.
-   - `--best` rents the first offer of the list without the list.
-   - Without a terminal, the command fails unless you give `--offer` or `--best`.
-3. It submits a job with the command, as `llm-lab jobs submit` does. `--env NAME=VALUE` sets a variable. `--secret NAME` sends the value of the local environment variable `NAME` under the same name. The job name is `--name`, or `run-` and 8 random hex digits.
-4. It prints the new log lines of the instance to stdout until the command reports its exit code. It reads the log every `LLM_LAB_JOB_POLL_SECONDS` seconds, 15 by default.
-5. It destroys the instance and exits with the exit code of the command.
+1. Search: `--gpu` (comma = any), `--gpus`, `--disk`, `--min-reliability`, `--min-cuda`, direct port.
+2. Pick in list. Arrows, Enter. `s`: sort by price, perf/$, reliability, download. Ctrl+C: rent nothing. `--limit`: rows, 20.
+   - `--offer <ID>`: no search, no list.
+   - `--best`: top row, no list.
+   - No terminal: need `--offer` or `--best`.
+3. Submit. `--env NAME=VALUE`. `--secret NAME`: local env var. `--name`: default `run-<random>`.
+4. Print log. Poll every `LLM_LAB_JOB_POLL_SECONDS` (15).
+5. Destroy. Exit with command code.
 
-- `--timeout` puts the command under the `timeout` program of the image, so the instance stops the command at the limit, also when your machine is off. The exit code is then 124. The instance stays up until something destroys it.
-- Ctrl+C while the log shows destroys the instance.
-- If a request to Vast.ai fails while the command waits, the instance stays up. Use `llm-lab jobs status` and `llm-lab jobs destroy`.
-- `--keep` keeps the instance after the command ends, for example to copy outputs with `llm-lab jobs ssh-config`.
-- `--detach` prints the instance ID and returns. Use `llm-lab jobs status` and `llm-lab jobs destroy` later.
+- `--timeout`: `timeout` on instance. Works with laptop off. Exit 124. Instance stays.
+- Ctrl+C during log: destroy.
+- Vast error during log: instance stays. Use `status`, `destroy`.
+- `--keep`: keep instance after. For `ssh-config` copy.
+- `--detach`: print instance ID, return.
 
 ## Lifecycle
 
