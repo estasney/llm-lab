@@ -23,7 +23,8 @@ type StyledText = list[tuple[str, str]]
 
 def format_offer_table(offers: Sequence[Offer]) -> tuple[str, list[StyledText]]:
     """A header and one aligned row for each offer. Each cell of a row carries the style class of its color."""
-    columns = ["ID", "GPU", "VRAM", "$/hr", "Reliab.", "Location", "Down"]
+    # The arrow marks the column that orders the offers.
+    columns = ["ID", "GPU", "VRAM", "$/hr ↑", "Reliab.", "Location", "Down"]
     lowest_price = min((offer.dph_total for offer in offers), default=0)
     cells = [
         [
@@ -62,7 +63,6 @@ class TerminalOfferPicker:
                 ("row-selected", "bg:#264f78 bold"),
                 ("qmark", "fg:ansicyan bold"),
                 ("title", "bold"),
-                ("hint", "fg:ansibrightblack"),
                 ("header", "fg:ansibrightblack"),
                 ("pointer", "fg:ansicyan bold"),
                 ("gpu", "bold"),
@@ -81,8 +81,7 @@ class TerminalOfferPicker:
         def render() -> StyleAndTextTuples:
             fragments: StyleAndTextTuples = [
                 ("class:qmark", "? "),
-                ("class:title", "Pick offer "),
-                ("class:hint", "↑↓ Enter\n"),
+                ("class:title", "Pick offer\n"),
                 ("class:header", f"   {header}\n"),
             ]
             for position, row in enumerate(rows):

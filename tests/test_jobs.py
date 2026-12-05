@@ -1142,7 +1142,7 @@ def test_offer_table_aligns_the_columns_and_names_an_unknown_location() -> None:
     header, rows = format_offer_table(offers)
 
     assert [header, *("".join(text for _, text in row).rstrip() for row in rows)] == [
-        "ID    GPU           VRAM   $/hr    Reliab.  Location    Down",
+        "ID    GPU           VRAM   $/hr ↑  Reliab.  Location    Down",
         "31    1 x RTX 4090  24 GB  0.310   0.991    Norway, NO  812 Mb/s",
         "1234  8 x H100 SXM  80 GB  17.500  0.980    unknown     95 Mb/s",
     ]
