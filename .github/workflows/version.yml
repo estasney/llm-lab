@@ -55,3 +55,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.bump.outputs.version }}
         run: gh workflow run publish.yml --repo "$GITHUB_REPOSITORY" --ref "v$VERSION"
+      - name: Start image build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: gh workflow run image.yml --repo "$GITHUB_REPOSITORY" --ref "v$VERSION"
