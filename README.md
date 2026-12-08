@@ -68,13 +68,13 @@ With the first and the last way, a change to the code needs no new image.
 Use the Vast.ai CLI to find an offer. This command prints the offer with the lowest hourly price as JSON, and `jq` prints its ID:
 
 ```shell
-vastai search offers 'gpu_name=RTX_4090 num_gpus=1 reliability>=0.98 direct_port_count>=1 cuda_vers>=13' -o 'dph' --storage 40 --limit 1 --raw | jq '.[0].id'
+vastai search offers 'gpu_name=RTX_4090 num_gpus=1 reliability>=0.98 direct_port_count>=1 cuda_vers>=13.2' -o 'dph' --storage 40 --limit 1 --raw | jq '.[0].id'
 ```
 
-The query must hold `direct_port_count>=1` and `cuda_vers>=13`:
+The query must hold `direct_port_count>=1` and `cuda_vers>=13.2`:
 
 - `direct_port_count>=1`: the container runs `sshd` on a port that Vast.ai maps to a public port. llm-lab uses that port for SSH.
-- `cuda_vers>=13`: the images use CUDA 13.0, so the driver of the host must support CUDA 13.0 or newer.
+- `cuda_vers>=13.2`: the images use CUDA 13.2, so the driver of the host must support CUDA 13.2 or newer.
 
 Other query fields:
 
@@ -170,7 +170,7 @@ PyCharm and VS Code can also connect to the URL from step 4 as a remote Jupyter 
 1. Install the tool with `uv tool install llm-lab-runtime`, or run `uv sync` in a clone of this repository.
 2. Run `llm-lab secrets set VAST_API_KEY`. The Vast.ai API key is the only secret that llm-lab keeps in the keyring. A job reads its secrets from the sources that its manifest names. See [Job secrets](#job-secrets).
 
-The images use CUDA 13.0. Rent only offers whose driver supports CUDA 13.0 or newer, with `cuda_vers>=13` in the query. See [Finding an offer](#finding-an-offer).
+The images use CUDA 13.2. Rent only offers whose driver supports CUDA 13.2 or newer, with `cuda_vers>=13.2` in the query. See [Finding an offer](#finding-an-offer).
 
 ## Images
 

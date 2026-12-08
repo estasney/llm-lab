@@ -1005,7 +1005,7 @@ def test_cli_run_rents_the_selected_offer_shows_the_log_destroys_the_instance_an
     Arrange: a fake Vast.ai with two offers, an instance that is loading and then running, and a log with an exit code.
     Act: run a command with two GPU models, a timeout, an environment variable and a secret from a local variable.
     Assert: the offer search asks for 20 offers of any of the GPU models with spaces, the GPU count, the disk, a
-        direct port, CUDA 13 and the lowest price first; the picker shows both offers; the selected second offer is
+        direct port, CUDA 13.2 and the lowest price first; the picker shows both offers; the selected second offer is
         rented with the command under `timeout`, the environment and the
         secret; stdout holds each log line one time; the instance is destroyed; and the CLI exits with the exit code
         of the command.
@@ -1022,7 +1022,7 @@ def test_cli_run_rents_the_selected_offer_shows_the_log_destroys_the_instance_an
     search = json.loads(next(r for r in workbench.vast.requests if r.url.path == "/api/v0/bundles/").content)
     assert search["gpu_name"] == {"in": ["RTX 4090", "L40S"]}
     assert (search["num_gpus"], search["allocated_storage"], search["order"]) == ({"eq": 1}, 40, [["dph_total", "asc"]])
-    assert (search["direct_port_count"], search["cuda_max_good"], search["limit"]) == ({"gte": 1}, {"gte": 13}, 20)
+    assert (search["direct_port_count"], search["cuda_max_good"], search["limit"]) == ({"gte": 1}, {"gte": 13.2}, 20)
     assert picker.shown == [[31, 32]]
     assert workbench.vast.rented_offers == [32]
     rent = json.loads(next(r for r in workbench.vast.requests if r.url.path == "/api/v0/asks/32/").content)

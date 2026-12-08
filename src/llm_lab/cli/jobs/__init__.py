@@ -167,7 +167,7 @@ def run_job(
     min_reliability: Annotated[
         float, typer.Option("--min-reliability", min=0, max=1, help="Min host reliability.")
     ] = 0.98,
-    min_cuda: Annotated[float, typer.Option("--min-cuda", help="Min CUDA.")] = 13,
+    min_cuda: Annotated[float, typer.Option("--min-cuda", help="Min CUDA.")] = 13.2,
     detach: Annotated[bool, typer.Option("--detach", help="Print instance ID, return. Instance stays.")] = False,
     keep: Annotated[bool, typer.Option("--keep", help="Keep instance after. Costs until destroy.")] = False,
 ) -> None:
