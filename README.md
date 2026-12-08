@@ -183,7 +183,7 @@ The two images share the layers of the `base` stage: the CUDA toolkit, uv, one P
 
 JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
 
-The Image workflow builds the targets `vllm` and `unsloth` and pushes them to `ghcr.io/estasney/llm-lab-vllm:<commit SHA>` and `ghcr.io/estasney/llm-lab-unsloth:<commit SHA>` when a commit on `main` changes the Dockerfile. You can also run the workflow from the Actions tab.
+The Image workflow builds the targets `vllm` and `unsloth` and pushes them to `ghcr.io/estasney/llm-lab-vllm` and `ghcr.io/estasney/llm-lab-unsloth`. Each image has three tags: the commit SHA, the version tag (for example `v0.5.0`) and `latest`. The Version workflow starts the Image workflow for the new version tag after each merged pull request. You can also run the workflow from the Actions tab. Select a version tag as the ref, because the workflow does not build from a branch.
 
 To build an image yourself, run this from the repository root with the target `vllm` or `unsloth`:
 
