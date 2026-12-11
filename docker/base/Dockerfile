@@ -63,18 +63,21 @@ RUN apt-get update \
     g++ libc6-dev libnuma-dev numactl \
  && rm -rf /var/lib/apt/lists/*
 
-# The vLLM environment is about 20 GB.
+# The vLLM environment is about 20 GB. FlashInfer needs pip to select the kernels of one GPU.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv venv /opt/vllm \
+    uv venv --seed /opt/vllm \
  && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" \
     "vllm==${VLLM_VERSION}" "ipykernel==${IPYKERNEL_VERSION}"
-
-RUN /opt/vllm/bin/flashinfer download-kernels
 
 RUN /opt/vllm/bin/python -m ipykernel install --prefix /usr/local --name vllm --display-name vLLM \
     --env VIRTUAL_ENV /opt/vllm
 
 ENV PATH=/opt/vllm/bin:$PATH
+
+# The entrypoint downloads the FlashInfer kernels. A new ENTRYPOINT clears the CMD of the base stage.
+COPY --chmod=755 docker/vllm/entrypoint.sh /usr/local/bin/llm-lab-vllm-entrypoint
+ENTRYPOINT ["llm-lab-vllm-entrypoint"]
+CMD ["bash"]
 
 FROM base AS unsloth
 ARG TORCH_BACKEND
