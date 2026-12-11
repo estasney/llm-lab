@@ -63,7 +63,7 @@ RUN apt-get update \
     g++ libc6-dev libnuma-dev numactl \
  && rm -rf /var/lib/apt/lists/*
 
-# The vLLM environment is about 20 GB. It holds pip, because FlashInfer selects the kernels of one GPU with pip.
+# The vLLM environment is about 20 GB. FlashInfer needs pip to select the kernels of one GPU.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv --seed /opt/vllm \
  && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" \
@@ -74,8 +74,7 @@ RUN /opt/vllm/bin/python -m ipykernel install --prefix /usr/local --name vllm --
 
 ENV PATH=/opt/vllm/bin:$PATH
 
-# The FlashInfer kernel wheels are not in the image. The entrypoint downloads them when the container starts.
-# A new ENTRYPOINT clears the CMD of the base stage.
+# The entrypoint downloads the FlashInfer kernels. A new ENTRYPOINT clears the CMD of the base stage.
 COPY --chmod=755 docker/vllm/entrypoint.sh /usr/local/bin/llm-lab-vllm-entrypoint
 ENTRYPOINT ["llm-lab-vllm-entrypoint"]
 CMD ["bash"]

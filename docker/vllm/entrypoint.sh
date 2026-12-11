@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The image holds no FlashInfer kernel wheels. The container downloads them when it starts, because only then
-# is the GPU known, so the JIT cache download holds the kernels of that GPU alone. A start that finds the
-# wheels downloads nothing.
-
 format_duration() {
     local seconds=$1
     if ((seconds < 60)); then
@@ -14,7 +10,6 @@ format_duration() {
     fi
 }
 
-# A failed download does not stop the container: FlashInfer gets each missing kernel when vLLM first uses it.
 download() {
     local name=$1
     shift
@@ -28,7 +23,6 @@ download() {
     fi
 }
 
-# The environment is the only use of the wheels, so uv keeps no second copy of them in its cache.
 download "FlashInfer cubin kernels" \
     env UV_NO_CACHE=1 UV_LINK_MODE=hardlink /opt/vllm/bin/flashinfer install-cubin-wheel
 download "FlashInfer JIT cache kernels" \
