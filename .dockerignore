@@ -1,3 +1,2 @@
 *
 !docker/base/entrypoint.sh
-!docker/vllm/entrypoint.sh
