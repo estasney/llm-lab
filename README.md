@@ -196,7 +196,7 @@ The build args:
 - `CUDA_IMAGE`: the parent image. It is a CUDA devel image, because vLLM compiles GPU kernels at runtime with `nvcc`.
 - `UV_IMAGE`: the image that supplies uv.
 - `PYTHON_VERSION`: the Python version, which uv installs.
-- `VLLM_VERSION`: the vLLM version.
+- `VLLM_COMMIT`: the vLLM commit on `main`. The build installs the wheel that vLLM publishes for that commit and `TORCH_BACKEND`.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
 - `UNSLOTH_VERSION`: `unsloth` and `unsloth_zoo`. `TRL_VERSION` must fit its bound.
 - `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.

@@ -1,7 +1,7 @@
 ARG CUDA_IMAGE=nvidia/cuda:13.2.1-devel-ubuntu24.04@sha256:44a9504c6dfb50b1241464241b02a93871928f373de6f5a644cf5fe9f080aa63
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d
 ARG PYTHON_VERSION=3.12
-ARG VLLM_VERSION=0.35.0
+ARG VLLM_COMMIT=2ad233060010b2223834719d44f8420214159746
 ARG TORCH_BACKEND=cu132
 ARG UNSLOTH_VERSION=2026.12.1
 ARG TRL_VERSION=1.15.0
@@ -53,7 +53,7 @@ ENTRYPOINT ["llm-lab-entrypoint"]
 CMD ["bash"]
 
 FROM base AS vllm
-ARG VLLM_VERSION
+ARG VLLM_COMMIT
 ARG TORCH_BACKEND
 ARG IPYKERNEL_VERSION
 
@@ -64,10 +64,12 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # The vLLM environment is about 20 GB.
+# vLLM publishes a wheel index for each commit on main. uv takes vllm from that index before PyPI.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/vllm \
  && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" \
-    "vllm==${VLLM_VERSION}" "ipykernel==${IPYKERNEL_VERSION}"
+    --extra-index-url "https://wheels.vllm.ai/${VLLM_COMMIT}/${TORCH_BACKEND}" \
+    vllm "ipykernel==${IPYKERNEL_VERSION}"
 
 # FlashInfer installs the kernels of every architecture. The cache mount keeps a second copy of them out of the layer.
 RUN --mount=type=cache,target=/root/.cache/uv \
