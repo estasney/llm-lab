@@ -47,6 +47,14 @@ variable "TENSORBOARD_VERSION" {
   default = "2.21.0"
 }
 
+variable "RUSTUP_VERSION" {
+  default = "1.29.3"
+}
+
+variable "RUSTUP_SHA256" {
+  default = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
+}
+
 group "default" {
   targets = ["vllm", "unsloth"]
 }
@@ -61,10 +69,22 @@ target "base" {
   }
 }
 
+target "router" {
+  dockerfile = "docker/router/Dockerfile"
+  contexts = {
+    base = "target:base"
+  }
+  args = {
+    RUSTUP_VERSION = RUSTUP_VERSION
+    RUSTUP_SHA256  = RUSTUP_SHA256
+  }
+}
+
 target "vllm" {
   dockerfile = "docker/vllm/Dockerfile"
   contexts = {
-    base = "target:base"
+    base   = "target:base"
+    router = "target:router"
   }
   args = {
     VLLM_COMMIT       = VLLM_COMMIT

@@ -1,4 +1,5 @@
 *
 !docker/base/entrypoint.sh
+!docker/vllm/entrypoint.sh
 !router
 router/target
