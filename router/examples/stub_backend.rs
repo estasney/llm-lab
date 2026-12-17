@@ -1,12 +1,3 @@
-//! A stand-in for `vllm serve` that needs no GPU. It takes the arguments that the router adds to a backend command.
-//!
-//! To try the router with it, set `"command": ["cargo", "run", "--quiet", "--example", "stub_backend", "--"]`.
-//!
-//! - `GET /health` answers 200.
-//! - Each other request gets a JSON answer with the model name, the process id, the path and the request body.
-//! - A body field `hold_ms` delays the answer. A body field `stream` gives the answer as three delayed chunks.
-//! - The argument `--exit-code <N>` ends the process with that code before it listens.
-
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::task::{Context, Poll};
