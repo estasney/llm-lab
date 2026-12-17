@@ -27,6 +27,7 @@ pub struct Registry {
     models_max: usize,
     load_timeout: Duration,
     stop_timeout: Duration,
+    stall_timeout: Duration,
     client: BackendClient,
     socket_directory: PathBuf,
     state: Mutex<State>,
@@ -58,14 +59,21 @@ enum Phase {
     },
     Loaded {
         generation: u64,
-        in_flight: usize,
+        requests: Requests,
         last_used: Instant,
     },
-    /// The backend takes no new request. Its process is stopped when `in_flight` is 0.
+    /// The backend takes no new request. Its process is stopped when no request is in flight.
     Unloading {
         generation: u64,
-        in_flight: usize,
+        requests: Requests,
     },
+}
+
+#[derive(Clone, Copy)]
+struct Requests {
+    in_flight: usize,
+    /// The time of the latest answer data of the backend, or the start of its first request in flight.
+    last_progress: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -103,29 +111,24 @@ pub struct Lease {
     pub socket: PathBuf,
 }
 
+impl Lease {
+    /// The backend sent answer data for the request of this lease.
+    pub fn record_progress(&self) {
+        let mut state = self.registry.state.lock().unwrap();
+        if let Some(requests) = state.slots[self.model.0].phase.requests_of(self.generation) {
+            requests.last_progress = Instant::now();
+        }
+    }
+}
+
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut state = self.registry.state.lock().unwrap();
-        match &mut state.slots[self.model.0].phase {
-            Phase::Loaded {
-                generation,
-                in_flight,
-                ..
+        if let Some(requests) = state.slots[self.model.0].phase.requests_of(self.generation) {
+            requests.in_flight -= 1;
+            if requests.in_flight == 0 {
+                self.registry.changes.notify_waiters();
             }
-            | Phase::Unloading {
-                generation,
-                in_flight,
-            } if *generation == self.generation => {
-                *in_flight -= 1;
-                if *in_flight == 0 {
-                    self.registry.changes.notify_waiters();
-                }
-            }
-            // The backend of this lease has ended.
-            Phase::Unloaded { .. }
-            | Phase::Loading { .. }
-            | Phase::Loaded { .. }
-            | Phase::Unloading { .. } => {}
         }
     }
 }
@@ -162,11 +165,15 @@ impl Waiter<'_> {
                 match &mut state.slots[self.model.0].phase {
                     Phase::Loaded {
                         generation,
-                        in_flight,
+                        requests,
                         last_used,
                     } => {
-                        *in_flight += 1;
-                        *last_used = Instant::now();
+                        let now = Instant::now();
+                        if requests.in_flight == 0 {
+                            requests.last_progress = now;
+                        }
+                        requests.in_flight += 1;
+                        *last_used = now;
                         return Ok(Lease {
                             registry: Arc::clone(registry),
                             model: self.model,
@@ -198,6 +205,7 @@ impl Waiter<'_> {
 enum Ending {
     Exited(std::io::Result<ExitStatus>),
     LoadTimeout,
+    Stalled,
     UnloadRequested,
 }
 
@@ -216,6 +224,7 @@ impl Registry {
             models_max: config.models_max.get(),
             load_timeout: config.load_timeout,
             stop_timeout: config.stop_timeout,
+            stall_timeout: config.stall_timeout,
             client,
             socket_directory,
             state: Mutex::new(State {
@@ -294,18 +303,21 @@ impl Registry {
                 Phase::Loading { generation } => {
                     slot.phase = Phase::Unloading {
                         generation,
-                        in_flight: 0,
+                        requests: Requests {
+                            in_flight: 0,
+                            last_progress: Instant::now(),
+                        },
                     };
                     Some(generation)
                 }
                 Phase::Loaded {
                     generation,
-                    in_flight,
+                    requests,
                     ..
                 } => {
                     slot.phase = Phase::Unloading {
                         generation,
-                        in_flight,
+                        requests,
                     };
                     Some(generation)
                 }
@@ -378,19 +390,19 @@ impl Registry {
             .filter_map(|slot| match slot.phase {
                 Phase::Loaded {
                     generation,
-                    in_flight: 0,
+                    requests: requests @ Requests { in_flight: 0, .. },
                     last_used,
-                } if slot.waiting == 0 => Some((last_used, generation, slot)),
+                } if slot.waiting == 0 => Some((last_used, generation, requests, slot)),
                 Phase::Unloaded { .. }
                 | Phase::Loading { .. }
                 | Phase::Loaded { .. }
                 | Phase::Unloading { .. } => None,
             })
             .min_by_key(|(last_used, ..)| *last_used);
-        if let Some((_, generation, slot)) = idle {
+        if let Some((_, generation, requests, slot)) = idle {
             slot.phase = Phase::Unloading {
                 generation,
-                in_flight: 0,
+                requests,
             };
             self.changes.notify_waiters();
         }
@@ -421,6 +433,13 @@ impl Registry {
                         format!(
                             "the backend was not ready after {} seconds",
                             self.load_timeout.as_secs()
+                        ),
+                    )),
+                    Ending::Stalled => Some((
+                        None,
+                        format!(
+                            "the backend had requests and sent no answer data for {} seconds",
+                            self.stall_timeout.as_secs()
                         ),
                     )),
                     Ending::Exited(Ok(status)) => {
@@ -468,10 +487,14 @@ impl Registry {
             let mut state = self.state.lock().unwrap();
             let slot = &mut state.slots[id.0];
             if matches!(slot.phase, Phase::Loading { .. }) {
+                let now = Instant::now();
                 slot.phase = Phase::Loaded {
                     generation,
-                    in_flight: 0,
-                    last_used: Instant::now(),
+                    requests: Requests {
+                        in_flight: 0,
+                        last_progress: now,
+                    },
+                    last_used: now,
                 };
                 eprintln!("llm-lab-router: {}: loaded", self.models[id.0].name);
             }
@@ -479,7 +502,27 @@ impl Registry {
         self.changes.notify_waiters();
         tokio::select! {
             status = child.wait() => Ending::Exited(status),
+            () = self.await_stall(id, generation) => Ending::Stalled,
             () = self.await_unload_request(id, generation) => Ending::UnloadRequested,
+        }
+    }
+
+    /// Returns when the backend has had requests in flight and has sent no answer data for `stall_timeout`.
+    async fn await_stall(&self, id: ModelId, generation: u64) {
+        loop {
+            let remaining = match self.state.lock().unwrap().slots[id.0]
+                .phase
+                .requests_of(generation)
+            {
+                Some(requests) if requests.in_flight > 0 => self
+                    .stall_timeout
+                    .saturating_sub(requests.last_progress.elapsed()),
+                Some(_) | None => self.stall_timeout,
+            };
+            if remaining.is_zero() {
+                return;
+            }
+            tokio::time::sleep(remaining).await;
         }
     }
 
@@ -488,7 +531,8 @@ impl Registry {
             state.stopping
                 || matches!(
                     state.slots[id.0].phase,
-                    Phase::Unloading { generation: unloading, in_flight: 0 } if unloading == generation
+                    Phase::Unloading { generation: unloading, requests: Requests { in_flight: 0, .. } }
+                        if unloading == generation
                 )
         })
         .await;
@@ -558,6 +602,25 @@ fn signal_group(model: &Model, group: Pid, signal: Signal) {
 }
 
 impl Phase {
+    /// The requests of the backend of the load `generation`. A lease can exist after its backend has ended.
+    fn requests_of(&mut self, generation: u64) -> Option<&mut Requests> {
+        match self {
+            Self::Loaded {
+                generation: current,
+                requests,
+                ..
+            }
+            | Self::Unloading {
+                generation: current,
+                requests,
+            } if *current == generation => Some(requests),
+            Self::Unloaded { .. }
+            | Self::Loading { .. }
+            | Self::Loaded { .. }
+            | Self::Unloading { .. } => None,
+        }
+    }
+
     /// The generation of the load whose backend holds a place.
     fn generation(&self) -> Option<u64> {
         match self {

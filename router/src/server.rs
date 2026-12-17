@@ -253,6 +253,7 @@ async fn forward(State(app): State<App>, request: Request) -> Result<Response, A
             kind: "server_error",
             message: format!("the backend of `{name}` did not answer: {error}"),
         })?;
+    lease.record_progress();
     let (mut parts, body) = response.into_parts();
     remove_connection_headers(&mut parts.headers);
     Ok(Response::from_parts(
@@ -294,6 +295,11 @@ impl<B: http_body::Body + Unpin> http_body::Body for LeasedBody<B> {
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let frame = Pin::new(&mut self.body).poll_frame(context);
+        if let Poll::Ready(Some(Ok(_))) = &frame
+            && let Some(lease) = &self.lease
+        {
+            lease.record_progress();
+        }
         if matches!(frame, Poll::Ready(None)) {
             drop(self.lease.take());
         }

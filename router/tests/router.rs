@@ -428,6 +428,60 @@ async fn load_in_progress_is_not_stopped_for_another_model() {
 }
 
 #[tokio::test]
+async fn backend_that_sends_nothing_for_the_stall_timeout_is_stopped() {
+    let router = RouterProcess::start(
+        &["--stall-timeout-seconds", "1"],
+        json!({"models": {"a": {}}}),
+    )
+    .await;
+    router
+        .post("/models/load?wait=true", json!({"model": "a"}))
+        .await;
+    let backend_processes = router.backend_processes();
+
+    let silent_request = router.post("/v1/completions", json!({"model": "a", "hold_ms": 2500}));
+    let status_after_the_timeout = async {
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+        router.find_status("a").await
+    };
+    let (_, model_status) = tokio::join!(silent_request, status_after_the_timeout);
+
+    assert_eq!(model_status["value"], "unloaded");
+    assert_eq!(model_status["failed"], true);
+    assert_eq!(
+        model_status["message"],
+        "the backend had requests and sent no answer data for 1 seconds"
+    );
+    assert_eq!(backend_processes.len(), 1);
+    assert!(is_process_gone(backend_processes[0]));
+}
+
+#[tokio::test]
+async fn backend_that_answers_other_requests_is_not_stopped_for_a_slow_request() {
+    let router = RouterProcess::start(
+        &["--stall-timeout-seconds", "1"],
+        json!({"models": {"a": {}}}),
+    )
+    .await;
+    router
+        .post("/models/load?wait=true", json!({"model": "a"}))
+        .await;
+
+    let slow_request = router.post("/v1/completions", json!({"model": "a", "hold_ms": 2000}));
+    let quick_requests = async {
+        for _ in 0..6 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            router.post("/v1/completions", json!({"model": "a"})).await;
+        }
+    };
+    let ((slow_status, slow_answer), ()) = tokio::join!(slow_request, quick_requests);
+
+    assert_eq!(slow_status, StatusCode::OK);
+    assert_eq!(slow_answer["served_by"], "a");
+    assert_eq!(router.find_status("a").await["value"], "loaded");
+}
+
+#[tokio::test]
 async fn load_that_fails_gives_an_error_and_the_exit_code() {
     let router = RouterProcess::start(
         &[],

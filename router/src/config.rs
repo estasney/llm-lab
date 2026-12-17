@@ -51,6 +51,17 @@ pub struct Arguments {
     )]
     stop_timeout_seconds: u64,
 
+    /// Longest time that a backend with requests can send no answer data. After it, the router stops the backend.
+    ///
+    /// A request without `stream` gets no data until its answer is complete, so the time must exceed the longest
+    /// such answer.
+    #[arg(
+        long,
+        env = "LLM_LAB_ROUTER_STALL_TIMEOUT_SECONDS",
+        default_value_t = 1800
+    )]
+    stall_timeout_seconds: u64,
+
     /// Largest request body
     #[arg(long, env = "LLM_LAB_ROUTER_MAX_REQUEST_BYTES", default_value_t = 64 * 1024 * 1024)]
     max_request_bytes: usize,
@@ -62,6 +73,7 @@ pub struct Config {
     pub autoload: bool,
     pub load_timeout: Duration,
     pub stop_timeout: Duration,
+    pub stall_timeout: Duration,
     pub max_request_bytes: usize,
     pub models: Vec<Model>,
 }
@@ -176,6 +188,7 @@ impl Config {
             autoload: !arguments.no_autoload,
             load_timeout: Duration::from_secs(arguments.load_timeout_seconds),
             stop_timeout: Duration::from_secs(arguments.stop_timeout_seconds),
+            stall_timeout: Duration::from_secs(arguments.stall_timeout_seconds),
             max_request_bytes: arguments.max_request_bytes,
             models,
         })
