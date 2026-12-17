@@ -12,8 +12,15 @@ use serde::Deserialize;
 /// Gives many vLLM models one address.
 ///
 /// The router starts one backend process for each loaded model and sends each request to the process of its model.
+/// The `model` field of a JSON body names the model, and `?model=<name>` names it for other requests.
+///
 /// When MODELS_MAX models are loaded, a request for a different model stops the idle model that was used least
-/// recently.
+/// recently. A model is idle when no request uses it and no request waits for it. The request waits until a model
+/// is idle.
+///
+/// `GET /models` shows the models. `POST /models/load` and `POST /models/unload` take the body
+/// `{"model": "<name>"}`, and `?wait=true` waits for the result. `?autoload=true` or `?autoload=false` replaces the
+/// autoload setting for one request.
 #[derive(Parser)]
 #[command(version)]
 pub struct Arguments {
