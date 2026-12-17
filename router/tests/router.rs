@@ -1,13 +1,20 @@
-//! Each test runs the router binary with the stub backend of `examples/stub_backend.rs` in place of vLLM.
-
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use bytes::Bytes;
 use http::StatusCode;
+use http_body::Frame;
 use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -16,45 +23,120 @@ use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 static ROUTERS_STARTED: AtomicU16 = AtomicU16::new(0);
+
+/// The HTTP side of a backend. It runs in the test, and the router starts a `sleep` process as the backend process.
+#[derive(Clone)]
+struct FakeBackend {
+    model: String,
+    ready: Arc<AtomicBool>,
+}
+
+async fn answer_health(State(backend): State<FakeBackend>) -> StatusCode {
+    if backend.ready.load(Ordering::Relaxed) {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+async fn answer_request(State(backend): State<FakeBackend>, request: Request) -> Response {
+    let path = request.uri().path_and_query().unwrap().to_string();
+    let body = axum::body::to_bytes(request.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if let Some(hold_ms) = body["hold_ms"].as_u64() {
+        tokio::time::sleep(Duration::from_millis(hold_ms)).await;
+    }
+    if body["stream"] == true {
+        let (sender, receiver) = mpsc::channel(1);
+        tokio::spawn(async move {
+            for index in 0..3 {
+                let chunk = Bytes::from(format!("data: {index}\n\n"));
+                if sender.send(chunk).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        });
+        return Body::new(ChunkBody { receiver }).into_response();
+    }
+    axum::Json(json!({"served_by": backend.model, "path": path, "request": body})).into_response()
+}
+
+struct ChunkBody {
+    receiver: mpsc::Receiver<Bytes>,
+}
+
+impl http_body::Body for ChunkBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.receiver
+            .poll_recv(context)
+            .map(|chunk| chunk.map(|chunk| Ok(Frame::data(chunk))))
+    }
+}
 
 struct RouterProcess {
     process: Child,
     url: String,
     client: Client<HttpConnector, Full<Bytes>>,
+    backends_ready: Arc<AtomicBool>,
 }
 
 impl RouterProcess {
     async fn start(options: &[&str], backends: Value) -> Self {
         let number = ROUTERS_STARTED.fetch_add(1, Ordering::Relaxed);
         let listen_port = 21000 + 16 * number;
+        let backend_port_base = listen_port + 1;
+        let backends_ready = Arc::new(AtomicBool::new(true));
+        // The router gives the model at position N of the sorted names the port base plus N.
+        for (port, model) in
+            (backend_port_base..).zip(backends["models"].as_object().unwrap().keys())
+        {
+            let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+            let app = Router::new()
+                .route("/health", get(answer_health))
+                .fallback(answer_request)
+                .with_state(FakeBackend {
+                    model: model.clone(),
+                    ready: Arc::clone(&backends_ready),
+                });
+            tokio::spawn(async move { axum::serve(listener, app).await });
+        }
+
+        let mut backends = backends;
+        if backends.get("command").is_none() {
+            backends["command"] = json!(["sh", "-c", "exec sleep 600", "backend"]);
+        }
         let directory =
             PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("router-{listen_port}"));
         std::fs::create_dir_all(&directory).unwrap();
-        let router_binary = Path::new(env!("CARGO_BIN_EXE_llm-lab-router"));
-        let stub_binary = router_binary
-            .parent()
-            .unwrap()
-            .join("examples/stub_backend");
-
-        let mut backends = backends;
-        backends["command"] = json!([stub_binary]);
         let backends_path = directory.join("backends.json");
         std::fs::write(&backends_path, backends.to_string()).unwrap();
 
         let router = Self {
-            process: Command::new(router_binary)
+            process: Command::new(Path::new(env!("CARGO_BIN_EXE_llm-lab-router")))
                 .arg(backends_path)
                 .args(["--listen", &format!("127.0.0.1:{listen_port}")])
-                .args(["--backend-port-base", &(listen_port + 1).to_string()])
+                .args(["--backend-port-base", &backend_port_base.to_string()])
                 .args(["--stop-timeout-seconds", "2"])
                 .args(options)
                 .spawn()
                 .unwrap(),
             url: format!("http://127.0.0.1:{listen_port}"),
             client: Client::builder(TokioExecutor::new()).build_http(),
+            backends_ready,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         while router
@@ -103,6 +185,20 @@ impl RouterProcess {
             .clone()
     }
 
+    fn backend_processes(&self) -> Vec<Pid> {
+        // The kernel lists a child process with the thread that started it.
+        std::fs::read_dir(format!("/proc/{}/task", self.process.id()))
+            .unwrap()
+            .flat_map(|thread| {
+                std::fs::read_to_string(thread.unwrap().path().join("children"))
+                    .unwrap()
+                    .split_whitespace()
+                    .map(|pid| Pid::from_raw(pid.parse().unwrap()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     fn terminate(&mut self) {
         if self.process.try_wait().unwrap().is_none() {
             kill(Pid::from_raw(self.process.id() as i32), Signal::SIGTERM).unwrap();
@@ -117,8 +213,7 @@ impl Drop for RouterProcess {
     }
 }
 
-fn is_process_gone(pid: &Value) -> bool {
-    let pid = Pid::from_raw(pid.as_i64().unwrap() as i32);
+fn is_process_gone(pid: Pid) -> bool {
     kill(pid, None) == Err(Errno::ESRCH)
 }
 
@@ -140,7 +235,6 @@ async fn request_starts_the_backend_of_its_model_and_reaches_it() {
 
     assert_eq!(status_a, StatusCode::OK);
     assert_eq!(answer_a["served_by"], "a");
-    assert_eq!(answer_a["source"], "a");
     assert_eq!(answer_a["path"], "/v1/chat/completions");
     assert_eq!(answer_a["request"], json!({"model": "a", "messages": []}));
     assert_eq!(status_b, StatusCode::OK);
@@ -178,6 +272,7 @@ async fn backend_command_holds_source_address_name_and_arguments_in_order() {
     let router = RouterProcess::start(
         &[],
         json!({
+            "command": ["backend-program"],
             "args": ["--dtype", "auto"],
             "models": {
                 "big": {"model": "org/big-model", "args": ["--gpu-memory-utilization", "0.5"]},
@@ -264,9 +359,10 @@ async fn model_with_a_request_in_flight_is_not_unloaded_for_another_model() {
 async fn load_that_fails_gives_an_error_and_the_exit_code() {
     let router = RouterProcess::start(
         &[],
-        json!({"models": {"broken": {"args": ["--exit-code", "3"]}}}),
+        json!({"command": ["sh", "-c", "exit 3"], "models": {"broken": {}}}),
     )
     .await;
+    router.backends_ready.store(false, Ordering::Relaxed);
 
     let (status, answer) = router
         .post("/v1/completions", json!({"model": "broken"}))
@@ -309,9 +405,7 @@ async fn load_and_unload_commands_start_and_end_the_backend_process() {
         .post("/models/load?wait=true", json!({"model": "a"}))
         .await;
     let status_after_load = router.find_status("a").await;
-    let (_, answer) = router
-        .post("/v1/completions?autoload=false", json!({"model": "a"}))
-        .await;
+    let backend_processes = router.backend_processes();
     let (unload_status, unload_answer) = router
         .post("/models/unload?wait=true", json!({"model": "a"}))
         .await;
@@ -322,7 +416,8 @@ async fn load_and_unload_commands_start_and_end_the_backend_process() {
     assert_eq!(unload_status, StatusCode::OK);
     assert_eq!(unload_answer, json!({"success": true}));
     assert_eq!(router.find_status("a").await["value"], "unloaded");
-    assert!(is_process_gone(&answer["pid"]));
+    assert_eq!(backend_processes.len(), 1);
+    assert!(is_process_gone(backend_processes[0]));
 }
 
 #[tokio::test]
@@ -383,7 +478,7 @@ async fn streamed_answer_arrives_chunk_by_chunk() {
         }
     }
 
-    // The stub sends a chunk each 300 ms. A router that held the body back would deliver the chunks together.
+    // The backend sends a chunk each 300 ms. A router that held the body back would deliver the chunks together.
     assert_eq!(arrivals.len(), 3);
     assert!(arrivals[2] - arrivals[0] > Duration::from_millis(400));
 }
@@ -422,9 +517,11 @@ async fn ninety_six_parallel_requests_get_their_answers() {
 #[tokio::test]
 async fn terminate_signal_ends_the_backend_processes() {
     let mut router = RouterProcess::start(&[], json!({"models": {"a": {}}})).await;
-    let (_, answer) = router.post("/v1/completions", json!({"model": "a"})).await;
+    router.post("/v1/completions", json!({"model": "a"})).await;
+    let backend_processes = router.backend_processes();
 
     router.terminate();
 
-    assert!(is_process_gone(&answer["pid"]));
+    assert_eq!(backend_processes.len(), 1);
+    assert!(is_process_gone(backend_processes[0]));
 }
