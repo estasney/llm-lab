@@ -12,23 +12,13 @@ use serde::Deserialize;
 /// Gives many vLLM models one address.
 ///
 /// The router starts one backend process for each loaded model and sends each request to the process of its model.
-/// The `model` field of a JSON body names the model, and `?model=<name>` names it for other requests.
-///
-/// When MODELS_MAX models are loaded, a request for a different model stops the idle model that was used least
-/// recently. A model is idle when no request uses it and no request waits for it. The request waits until a model
-/// is idle.
-///
-/// `GET /models` shows the models. `POST /models/load` and `POST /models/unload` take the body
-/// `{"model": "<name>"}`, and `?wait=true` waits for the result. `?autoload=true` or `?autoload=false` replaces the
-/// autoload setting for one request.
 #[derive(Parser)]
 #[command(version)]
 pub struct Arguments {
     /// JSON file that defines the backends.
     ///
-    /// `models` is an object from model name to model settings: `model` is the Hugging Face repository or the path
-    /// (default: the model name), `args` holds more backend arguments, and `load_on_startup` loads the model when
-    /// the router starts. `args` holds arguments for each backend. `command` is the backend program (default:
+    /// `models` maps each model name to `model` (repository or path, default: the name), `args` and
+    /// `load_on_startup`. `args` holds arguments for each backend. `command` holds the backend program (default:
     /// ["vllm", "serve"]).
     backends: PathBuf,
 
@@ -36,11 +26,14 @@ pub struct Arguments {
     #[arg(long, env = "LLM_LAB_ROUTER_LISTEN", default_value = "127.0.0.1:8000")]
     listen: SocketAddr,
 
-    /// Largest number of models that are loaded at the same time
+    /// Largest number of models that are loaded at the same time.
+    ///
+    /// At that number, a request for a different model stops the idle model that was used least recently. A model
+    /// is idle when no request uses it and no request waits for it.
     #[arg(long, env = "LLM_LAB_ROUTER_MODELS_MAX", default_value = "1")]
     models_max: NonZeroUsize,
 
-    /// Do not load a model on a request. `POST /models/load` loads a model
+    /// Do not load a model on a request
     #[arg(long, env = "LLM_LAB_ROUTER_NO_AUTOLOAD")]
     no_autoload: bool,
 

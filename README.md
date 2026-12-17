@@ -158,7 +158,7 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 
 One `vllm serve` process serves one model. `llm-lab-router` is an HTTP proxy in the `llm-lab-vllm` image that gives many models one address. It starts one `vllm serve` process for each loaded model and sends each request to the process of its model. Its commands follow the router mode of llama.cpp.
 
-`llm-lab-router --help` describes the options, their environment variables, the backend definition and the HTTP commands.
+`llm-lab-router --help` describes the options, their environment variables and the backend definition.
 
 To start the router beside the command of a job, set `LLM_LAB_ROUTER_BACKENDS` in the `environment` of the manifest:
 
@@ -174,6 +174,11 @@ environment:
 Each vLLM process reserves the share of the GPU memory that `--gpu-memory-utilization` gives, so set the shares of the loaded models to fit.
 
 Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `large`. The router and each vLLM process write to the instance log.
+
+- The `model` field of a JSON body names the model. `?model=<name>` names it for other requests.
+- `GET /models`: the models and the status of each.
+- `POST /models/load` and `POST /models/unload` with the body `{"model": "<name>"}`. `?wait=true` waits for the result.
+- `?autoload=true` or `?autoload=false` replaces the autoload setting for one request.
 
 ## Notebook session
 
