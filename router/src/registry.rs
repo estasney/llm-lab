@@ -1,4 +1,3 @@
-use std::fs::OpenOptions;
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -391,12 +390,12 @@ impl Registry {
 
     async fn supervise(self: Arc<Self>, id: ModelId, generation: u64) {
         let model = &self.models[id.0];
-        eprintln!(
-            "llm-lab-router: {}: loading on port {}",
-            model.name, model.port
-        );
         let failure = match spawn(model) {
             Ok((mut child, group)) => {
+                eprintln!(
+                    "llm-lab-router: {}: loading on port {} in process {group}",
+                    model.name, model.port
+                );
                 let ending = self.await_ending(id, generation, &mut child).await;
                 self.end_process_group(model, group, &mut child).await;
                 match ending {
@@ -508,16 +507,10 @@ impl Registry {
 }
 
 fn spawn(model: &Model) -> std::io::Result<(Child, Pid)> {
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&model.log_path)?;
     // The backend leads a process group of its own, so a signal to the group reaches its child processes.
     let child = Command::new(&model.program)
         .args(&model.arguments)
         .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
         .process_group(0)
         .kill_on_drop(true)
         .spawn()?;

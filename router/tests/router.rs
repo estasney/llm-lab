@@ -27,8 +27,7 @@ struct RouterProcess {
 }
 
 impl RouterProcess {
-    /// Starts a router with the given settings on ports of its own and waits until it answers.
-    async fn start(settings: Value) -> Self {
+    async fn start(options: &[&str], backends: Value) -> Self {
         let number = ROUTERS_STARTED.fetch_add(1, Ordering::Relaxed);
         let listen_port = 21000 + 16 * number;
         let directory =
@@ -40,18 +39,18 @@ impl RouterProcess {
             .unwrap()
             .join("examples/stub_backend");
 
-        let mut config = settings;
-        config["listen"] = json!(format!("127.0.0.1:{listen_port}"));
-        config["backend_port_base"] = json!(listen_port + 1);
-        config["command"] = json!([stub_binary]);
-        config["log_dir"] = json!(directory);
-        config["stop_timeout_seconds"] = json!(2);
-        let config_path = directory.join("config.json");
-        std::fs::write(&config_path, config.to_string()).unwrap();
+        let mut backends = backends;
+        backends["command"] = json!([stub_binary]);
+        let backends_path = directory.join("backends.json");
+        std::fs::write(&backends_path, backends.to_string()).unwrap();
 
         let router = Self {
             process: Command::new(router_binary)
-                .arg(config_path)
+                .arg(backends_path)
+                .args(["--listen", &format!("127.0.0.1:{listen_port}")])
+                .args(["--backend-port-base", &(listen_port + 1).to_string()])
+                .args(["--stop-timeout-seconds", "2"])
+                .args(options)
                 .spawn()
                 .unwrap(),
             url: format!("http://127.0.0.1:{listen_port}"),
@@ -125,7 +124,11 @@ fn is_process_gone(pid: &Value) -> bool {
 
 #[tokio::test]
 async fn request_starts_the_backend_of_its_model_and_reaches_it() {
-    let router = RouterProcess::start(json!({"models_max": 2, "models": {"a": {}, "b": {}}})).await;
+    let router = RouterProcess::start(
+        &["--models-max", "2"],
+        json!({"models": {"a": {}, "b": {}}}),
+    )
+    .await;
 
     let (status_a, answer_a) = router
         .post(
@@ -137,6 +140,7 @@ async fn request_starts_the_backend_of_its_model_and_reaches_it() {
 
     assert_eq!(status_a, StatusCode::OK);
     assert_eq!(answer_a["served_by"], "a");
+    assert_eq!(answer_a["source"], "a");
     assert_eq!(answer_a["path"], "/v1/chat/completions");
     assert_eq!(answer_a["request"], json!({"model": "a", "messages": []}));
     assert_eq!(status_b, StatusCode::OK);
@@ -147,7 +151,7 @@ async fn request_starts_the_backend_of_its_model_and_reaches_it() {
 
 #[tokio::test]
 async fn request_without_a_body_names_its_model_in_the_query() {
-    let router = RouterProcess::start(json!({"models": {"a": {}}})).await;
+    let router = RouterProcess::start(&[], json!({"models": {"a": {}}})).await;
 
     let (status, answer) = router.get("/metrics?model=a").await;
 
@@ -157,8 +161,8 @@ async fn request_without_a_body_names_its_model_in_the_query() {
 }
 
 #[tokio::test]
-async fn model_list_has_the_openai_shape_and_the_backend_command() {
-    let router = RouterProcess::start(json!({"models": {"a": {"model": "org/a-source"}}})).await;
+async fn model_list_has_the_openai_shape() {
+    let router = RouterProcess::start(&[], json!({"models": {"a": {}}})).await;
 
     let (status, models) = router.get("/v1/models").await;
 
@@ -167,15 +171,54 @@ async fn model_list_has_the_openai_shape_and_the_backend_command() {
     assert_eq!(models["data"][0]["id"], "a");
     assert_eq!(models["data"][0]["object"], "model");
     assert_eq!(models["data"][0]["status"]["value"], "unloaded");
-    let args = models["data"][0]["status"]["args"].as_array().unwrap();
-    assert_eq!(args[1], "org/a-source");
-    assert_eq!(args[6..8], [json!("--served-model-name"), json!("a")]);
+}
+
+#[tokio::test]
+async fn backend_command_holds_source_address_name_and_arguments_in_order() {
+    let router = RouterProcess::start(
+        &[],
+        json!({
+            "args": ["--dtype", "auto"],
+            "models": {
+                "big": {"model": "org/big-model", "args": ["--gpu-memory-utilization", "0.5"]},
+                "small": {}
+            }
+        }),
+    )
+    .await;
+
+    let big = router.find_status("big").await["args"].clone();
+    let small = router.find_status("small").await["args"].clone();
+
+    let big_port: u16 = big[5].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        big.as_array().unwrap()[1..],
+        [
+            "org/big-model",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &big_port.to_string(),
+            "--served-model-name",
+            "big",
+            "--dtype",
+            "auto",
+            "--gpu-memory-utilization",
+            "0.5",
+        ]
+        .map(Value::from)
+    );
+    assert_eq!(small[1], "small");
+    assert_eq!(small[5], (big_port + 1).to_string());
 }
 
 #[tokio::test]
 async fn full_router_unloads_the_idle_model_that_was_used_least_recently() {
-    let router =
-        RouterProcess::start(json!({"models_max": 2, "models": {"a": {}, "b": {}, "c": {}}})).await;
+    let router = RouterProcess::start(
+        &["--models-max", "2"],
+        json!({"models": {"a": {}, "b": {}, "c": {}}}),
+    )
+    .await;
     router.post("/v1/completions", json!({"model": "a"})).await;
     router.post("/v1/completions", json!({"model": "b"})).await;
     router.post("/v1/completions", json!({"model": "a"})).await;
@@ -191,7 +234,7 @@ async fn full_router_unloads_the_idle_model_that_was_used_least_recently() {
 
 #[tokio::test]
 async fn model_with_a_request_in_flight_is_not_unloaded_for_another_model() {
-    let router = RouterProcess::start(json!({"models": {"a": {}, "b": {}}})).await;
+    let router = RouterProcess::start(&[], json!({"models": {"a": {}, "b": {}}})).await;
     router
         .post("/models/load?wait=true", json!({"model": "a"}))
         .await;
@@ -219,8 +262,11 @@ async fn model_with_a_request_in_flight_is_not_unloaded_for_another_model() {
 
 #[tokio::test]
 async fn load_that_fails_gives_an_error_and_the_exit_code() {
-    let router =
-        RouterProcess::start(json!({"models": {"broken": {"args": ["--exit-code", "3"]}}})).await;
+    let router = RouterProcess::start(
+        &[],
+        json!({"models": {"broken": {"args": ["--exit-code", "3"]}}}),
+    )
+    .await;
 
     let (status, answer) = router
         .post("/v1/completions", json!({"model": "broken"}))
@@ -236,7 +282,7 @@ async fn load_that_fails_gives_an_error_and_the_exit_code() {
 
 #[tokio::test]
 async fn request_that_names_no_usable_model_gets_an_error() {
-    let router = RouterProcess::start(json!({"models": {"a": {}}})).await;
+    let router = RouterProcess::start(&[], json!({"models": {"a": {}}})).await;
 
     let (unknown_status, unknown) = router
         .post("/v1/completions", json!({"model": "other"}))
@@ -257,7 +303,7 @@ async fn request_that_names_no_usable_model_gets_an_error() {
 
 #[tokio::test]
 async fn load_and_unload_commands_start_and_end_the_backend_process() {
-    let router = RouterProcess::start(json!({"models": {"a": {}}})).await;
+    let router = RouterProcess::start(&[], json!({"models": {"a": {}}})).await;
 
     let (load_status, load_answer) = router
         .post("/models/load?wait=true", json!({"model": "a"}))
@@ -281,7 +327,7 @@ async fn load_and_unload_commands_start_and_end_the_backend_process() {
 
 #[tokio::test]
 async fn unload_command_lets_the_request_in_flight_end() {
-    let router = RouterProcess::start(json!({"models": {"a": {}}})).await;
+    let router = RouterProcess::start(&[], json!({"models": {"a": {}}})).await;
     router
         .post("/models/load?wait=true", json!({"model": "a"}))
         .await;
@@ -303,8 +349,11 @@ async fn unload_command_lets_the_request_in_flight_end() {
 
 #[tokio::test]
 async fn model_with_load_on_startup_loads_without_a_request() {
-    let router =
-        RouterProcess::start(json!({"models": {"a": {"load_on_startup": true}, "b": {}}})).await;
+    let router = RouterProcess::start(
+        &[],
+        json!({"models": {"a": {"load_on_startup": true}, "b": {}}}),
+    )
+    .await;
 
     let (status, answer) = router
         .post("/v1/completions?autoload=false", json!({"model": "a"}))
@@ -316,7 +365,7 @@ async fn model_with_load_on_startup_loads_without_a_request() {
 
 #[tokio::test]
 async fn streamed_answer_arrives_chunk_by_chunk() {
-    let router = RouterProcess::start(json!({"models": {"a": {}}})).await;
+    let router = RouterProcess::start(&[], json!({"models": {"a": {}}})).await;
     router
         .post("/models/load?wait=true", json!({"model": "a"}))
         .await;
@@ -341,7 +390,7 @@ async fn streamed_answer_arrives_chunk_by_chunk() {
 
 #[tokio::test]
 async fn ninety_six_parallel_requests_get_their_answers() {
-    let router = Arc::new(RouterProcess::start(json!({"models": {"a": {}}})).await);
+    let router = Arc::new(RouterProcess::start(&[], json!({"models": {"a": {}}})).await);
 
     let mut requests = JoinSet::new();
     for index in 0..96 {
@@ -372,7 +421,7 @@ async fn ninety_six_parallel_requests_get_their_answers() {
 
 #[tokio::test]
 async fn terminate_signal_ends_the_backend_processes() {
-    let mut router = RouterProcess::start(json!({"models": {"a": {}}})).await;
+    let mut router = RouterProcess::start(&[], json!({"models": {"a": {}}})).await;
     let (_, answer) = router.post("/v1/completions", json!({"model": "a"})).await;
 
     router.terminate();

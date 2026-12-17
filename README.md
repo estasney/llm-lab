@@ -160,67 +160,63 @@ One `vllm serve` process serves one model. `llm-lab-router` is an HTTP proxy in 
 
 ### Start
 
-Set `LLM_LAB_ROUTER_CONFIG` in the `environment` of the manifest. The value is the configuration as JSON. The entrypoint of the `llm-lab-vllm` image then starts the router beside the command of the job, for example beside `jupyter-lab`.
+Set `LLM_LAB_ROUTER_BACKENDS` in the `environment` of the manifest. The value is the backend definition as JSON. The entrypoint of the `llm-lab-vllm` image then starts the router beside the command of the job, for example beside `jupyter-lab`.
 
 ```yaml
 environment:
-  LLM_LAB_ROUTER_CONFIG: >-
-    {"models_max": 2,
-     "models": {
+  LLM_LAB_ROUTER_MODELS_MAX: "2"
+  LLM_LAB_ROUTER_BACKENDS: >-
+    {"models": {
        "small": {"model": "<repository>", "args": ["--gpu-memory-utilization", "0.3"]},
        "large": {"model": "<repository>", "args": ["--gpu-memory-utilization", "0.55"]}}}
 ```
 
-Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `large`. The router does not restart after it stops. It writes its messages to the instance log.
+Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `large`. The router does not restart after it stops. The router and each vLLM process write to the instance log. The router writes the process ID of each load, and vLLM starts each of its lines with a process ID.
 
-To start the router yourself, run `llm-lab-router <config.json>`.
+To start the router yourself, run `llm-lab-router <backends.json>`.
 
 ### Configuration
+
+`llm-lab-router --help` shows each option with its default. Each option also has an environment variable, which the help names. The entrypoint start uses those variables.
+
+The backend definition is a JSON object with these keys:
 
 - `models`: an object from model name to model settings. It must hold one model or more. Requests use the model name.
   - `model`: the Hugging Face repository or the path. Default: the model name.
   - `args`: more arguments of `vllm serve` for this model.
   - `load_on_startup`: the router loads the model when it starts. Default: `false`.
-- `models_max`: the largest number of models that are loaded at the same time. Default: 1.
-- `autoload`: a request for a model that is not loaded loads it. Default: `true`.
 - `args`: arguments of `vllm serve` for each model.
-- `listen`: the address of the router. Default: `127.0.0.1:8000`.
-- `backend_port_base`: the model at position N of the sorted model names listens on this port plus N. Default: 8100.
-- `load_timeout_seconds`: the load fails when vLLM is not ready after this time. The time includes the model download. Default: 1800.
-- `stop_timeout_seconds`: the router sends SIGKILL when the process has not ended this long after SIGTERM. Default: 10.
-- `log_dir`: the output of each vLLM process goes to a file of its model in this directory. `GET /models` shows the path of the file. Default: `/var/log/llm-lab-router`.
-- `max_request_bytes`: the largest request body. Default: 64 MiB.
 - `command`: the program that the router starts for a model. Default: `["vllm", "serve"]`.
 
-The router refuses a configuration with an unknown key.
+The router refuses a backend definition with an unknown key.
 
-`models_max` counts processes and not GPU memory. Each vLLM process reserves the share of the GPU memory that `--gpu-memory-utilization` gives, and the vLLM default is 0.9. With `models_max` above 1, set the share of each model so that the shares of the loaded models fit.
+`--models-max` counts processes and not GPU memory. Each vLLM process reserves the share of the GPU memory that `--gpu-memory-utilization` gives, and the vLLM default is 0.9. With `--models-max` above 1, set the share of each model so that the shares of the loaded models fit.
 
 ### Commands
 
-- `GET /models` and `GET /v1/models`: the models and the `status` of each. `status.value` is `unloaded`, `loading`, `loaded` or `unloading`, `status.args` is the command of the process, and `status.log` is the path of its log file. After a load that failed, the status also holds `failed`, `exit_code` and `message`.
+- `GET /models` and `GET /v1/models`: the models and the `status` of each. `status.value` is `unloaded`, `loading`, `loaded` or `unloading`, and `status.args` is the command of the process. After a load that failed, the status also holds `failed`, `exit_code` and `message`.
 - `POST /models/load` with the body `{"model": "<name>"}`: loads the model.
 - `POST /models/unload` with the same body: stops the process of the model after its requests in flight have ended.
 - `GET /health`: answers 200 when the router runs.
 
 The two `POST` commands answer `{"success": true}` at once. With `?wait=true`, they answer after the model is loaded or after its process has ended.
 
-The router forwards each other request to the process of its model and streams the answer. The `model` field of a JSON body names the model. A request without that field, such as `GET /metrics` or a multipart upload, names the model in the query: `?model=<name>`. `?autoload=true` or `?autoload=false` replaces the `autoload` setting for one request.
+The router forwards each other request to the process of its model and streams the answer. The `model` field of a JSON body names the model. A request without that field, such as `GET /metrics` or a multipart upload, names the model in the query: `?model=<name>`. `?autoload=true` or `?autoload=false` replaces the autoload setting for one request.
 
 A request for a model that is not ready waits until the model is loaded. Set a client timeout that is longer than the load time.
 
 ### Which model stops
 
-A model is idle when no request uses it and no request waits for it. When `models_max` models are loaded and a request needs a different model, the router stops the idle model that was used least recently. It does not stop a model that is not idle, so the request waits until a model becomes idle. If the requests for the loaded models never stop, the request for the different model waits without an end. Set `models_max` to the number of models that get requests at the same time.
+A model is idle when no request uses it and no request waits for it. When `--models-max` models are loaded and a request needs a different model, the router stops the idle model that was used least recently. It does not stop a model that is not idle, so the request waits until a model becomes idle. If the requests for the loaded models never stop, the request for the different model waits without an end. Set `--models-max` to the number of models that get requests at the same time.
 
 ### Errors
 
 An error is a JSON object with the fields `error.message`, `error.type` and `error.code`.
 
 - 400: the request names no model.
-- 404: the configuration has no model with that name.
+- 404: the backend definition has no model with that name.
 - 409: the model is not loaded, and autoload is off.
-- 500: the load of the model failed. `GET /models` and the log file of the model show the cause.
+- 500: the load of the model failed. `GET /models` and the instance log show the cause.
 - 502: the vLLM process did not answer.
 - 503: the router stops.
 

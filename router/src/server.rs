@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -104,7 +103,6 @@ struct ModelEntry {
 struct StatusEntry {
     value: &'static str,
     args: Vec<String>,
-    log: PathBuf,
     #[serde(flatten)]
     failure: Option<FailureEntry>,
 }
@@ -138,7 +136,6 @@ async fn list_models(State(app): State<App>) -> Json<Value> {
                         .chain(&report.model.arguments)
                         .cloned()
                         .collect(),
-                    log: report.model.log_path.clone(),
                     failure: failure.map(|failure| FailureEntry {
                         failed: true,
                         exit_code: failure.exit_code,

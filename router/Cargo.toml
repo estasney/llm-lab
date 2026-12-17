@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 bytes = "1.12.2"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"

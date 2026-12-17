@@ -2,17 +2,17 @@ mod config;
 mod registry;
 mod server;
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use axum::serve::ListenerExt;
+use clap::Parser;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::config::Config;
+use crate::config::{Arguments, Config};
 use crate::registry::Registry;
 use crate::server::App;
 
@@ -28,13 +28,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run() -> Result<(), String> {
-    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    let [config_path] = arguments.as_slice() else {
-        return Err("usage: llm-lab-router <config.json>".to_owned());
-    };
-    let config = Config::read(&PathBuf::from(config_path))?;
-    std::fs::create_dir_all(&config.log_dir)
-        .map_err(|error| format!("cannot create {}: {error}", config.log_dir.display()))?;
+    let config = Config::read(Arguments::parse())?;
 
     // Without TCP_NODELAY, the kernel holds back the small chunks of a streamed answer.
     let mut connector = HttpConnector::new();

@@ -1,5 +1,7 @@
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -8,42 +10,51 @@ use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use clap::Parser;
 use http_body::Frame;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+/// Stands in for `vllm serve` in the router tests
+#[derive(Parser)]
+struct Arguments {
+    source: String,
+
+    #[arg(long)]
+    host: IpAddr,
+
+    #[arg(long)]
+    port: u16,
+
+    #[arg(long)]
+    served_model_name: String,
+
+    /// End with this code and do not listen
+    #[arg(long)]
+    exit_code: Option<i32>,
+}
+
 #[tokio::main]
 async fn main() -> Result<(), String> {
-    let arguments: Vec<String> = std::env::args().collect();
-    let find_value = |flag: &str| {
-        arguments
-            .iter()
-            .position(|argument| argument == flag)
-            .and_then(|position| arguments.get(position + 1))
-    };
-    if let Some(code) = find_value("--exit-code") {
-        std::process::exit(code.parse().map_err(|_| "--exit-code needs a number")?);
+    let arguments = Arguments::parse();
+    if let Some(code) = arguments.exit_code {
+        std::process::exit(code);
     }
-    let port: u16 = find_value("--port")
-        .and_then(|port| port.parse().ok())
-        .ok_or("--port needs a number")?;
-    let name = find_value("--served-model-name")
-        .ok_or("--served-model-name is missing")?
-        .clone();
-
+    let address = (arguments.host, arguments.port);
     let app = Router::new()
         .route("/health", get(async || Json(json!({"status": "ok"}))))
         .fallback(answer)
-        .with_state(name);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .with_state(Arc::new(arguments));
+    let listener = tokio::net::TcpListener::bind(address)
         .await
-        .map_err(|error| format!("cannot listen on port {port}: {error}"))?;
+        .map_err(|error| format!("cannot listen on {address:?}: {error}"))?;
     axum::serve(listener, app)
         .await
         .map_err(|error| error.to_string())
 }
 
-async fn answer(State(name): State<String>, request: Request) -> Response {
+async fn answer(State(arguments): State<Arc<Arguments>>, request: Request) -> Response {
+    let name = arguments.served_model_name.clone();
     let path = request
         .uri()
         .path_and_query()
@@ -71,6 +82,7 @@ async fn answer(State(name): State<String>, request: Request) -> Response {
     }
     Json(json!({
         "served_by": name,
+        "source": arguments.source,
         "pid": std::process::id(),
         "path": path,
         "request": body,
