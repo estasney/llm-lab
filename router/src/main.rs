@@ -46,21 +46,15 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?
         .tap_io(|stream| {
-            // The option is a latency improvement, and a connection works without it.
-            let _ = stream.set_nodelay(true);
+            if let Err(error) = stream.set_nodelay(true) {
+                eprintln!("llm-lab-router: cannot set TCP_NODELAY on a connection: {error}");
+            }
         });
     let mut terminate = signal(SignalKind::terminate())
         .map_err(|error| format!("cannot handle SIGTERM: {error}"))?;
     eprintln!("llm-lab-router: listens on {}", config.listen);
 
-    for (name, preset) in &config.models {
-        if preset.load_on_startup {
-            let registry = registry.clone();
-            let name = name.clone();
-            // The registry records a load that fails, and `GET /models` shows it.
-            tokio::spawn(async move { registry.acquire(&name, true).await });
-        }
-    }
+    registry.start_startup_loads();
 
     let app = server::routes(App {
         registry: registry.clone(),

@@ -160,7 +160,7 @@ One `vllm serve` process serves one model. `llm-lab-router` is an HTTP proxy in 
 
 ### Start
 
-Set `LLM_LAB_ROUTER_CONFIG` in the `environment` of the manifest. The value is the configuration as JSON. The entrypoint of the image then starts the router beside the command of the job, for example beside `jupyter-lab`.
+Set `LLM_LAB_ROUTER_CONFIG` in the `environment` of the manifest. The value is the configuration as JSON. The entrypoint of the `llm-lab-vllm` image then starts the router beside the command of the job, for example beside `jupyter-lab`.
 
 ```yaml
 environment:
@@ -188,7 +188,7 @@ To start the router yourself, run `llm-lab-router <config.json>`.
 - `backend_port_base`: the model at position N of the sorted model names listens on this port plus N. Default: 8100.
 - `load_timeout_seconds`: the load fails when vLLM is not ready after this time. The time includes the model download. Default: 1800.
 - `stop_timeout_seconds`: the router sends SIGKILL when the process has not ended this long after SIGTERM. Default: 10.
-- `log_dir`: the output of each vLLM process goes to `<log_dir>/<model name>.log`. Default: `/var/log/llm-lab-router`.
+- `log_dir`: the output of each vLLM process goes to a file of its model in this directory. `GET /models` shows the path of the file. Default: `/var/log/llm-lab-router`.
 - `max_request_bytes`: the largest request body. Default: 64 MiB.
 - `command`: the program that the router starts for a model. Default: `["vllm", "serve"]`.
 
@@ -198,7 +198,7 @@ The router refuses a configuration with an unknown key.
 
 ### Commands
 
-- `GET /models` and `GET /v1/models`: the models and the `status` of each. `status.value` is `unloaded`, `loading`, `loaded` or `unloading`, and `status.args` is the command of the process. After a load that failed, the status also holds `failed`, `exit_code` and `message`.
+- `GET /models` and `GET /v1/models`: the models and the `status` of each. `status.value` is `unloaded`, `loading`, `loaded` or `unloading`, `status.args` is the command of the process, and `status.log` is the path of its log file. After a load that failed, the status also holds `failed`, `exit_code` and `message`.
 - `POST /models/load` with the body `{"model": "<name>"}`: loads the model.
 - `POST /models/unload` with the same body: stops the process of the model after its requests in flight have ended.
 - `GET /health`: answers 200 when the router runs.
@@ -226,7 +226,7 @@ An error is a JSON object with the fields `error.message`, `error.type` and `err
 
 ### Development
 
-`make check-router` runs the formatter, the linter and the tests of the router. The tests start the router with the stub backend of `router/examples/stub_backend.rs`, so they need no GPU.
+`make check-router` runs the formatter, the linter and the tests of the router. The tests start the router with the stub backend of `router/examples/stub_backend.rs`, so they need no GPU. `router/rust-toolchain.toml` holds the Rust version for the checks and for the image build.
 
 ## Notebook session
 
@@ -259,6 +259,8 @@ The two images start from the `base` image and share its layers: the CUDA toolki
 
 JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
 
+`docker/router/Dockerfile` builds `llm-lab-router` on the base image, and the vLLM image copies the program from that build.
+
 `docker-bake.hcl` connects the Dockerfiles and holds each version. A Dockerfile has no default versions, so build an image only with `docker buildx bake`.
 
 The Image workflow builds the targets `vllm` and `unsloth` and pushes them to `ghcr.io/estasney/llm-lab-vllm` and `ghcr.io/estasney/llm-lab-unsloth` with the tags `<commit SHA>`, `<version tag>` and `latest` for each new version.
@@ -273,7 +275,7 @@ An environment variable with the name of a bake variable replaces its value. The
 
 - `CUDA_IMAGE`: the parent image. It is a CUDA devel image, because vLLM compiles GPU kernels at runtime with `nvcc`.
 - `UV_IMAGE`: the image that supplies uv.
-- `RUST_IMAGE`: the image that builds `llm-lab-router`.
+- `RUSTUP_VERSION` and `RUSTUP_SHA256`: the rustup installer for the build of `llm-lab-router`, and its checksum.
 - `PYTHON_VERSION`: the Python version, which uv installs.
 - `VLLM_COMMIT`: the vLLM commit on `main`. The build installs the wheel that vLLM publishes for that commit and `TORCH_BACKEND`.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.

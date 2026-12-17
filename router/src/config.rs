@@ -2,46 +2,64 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use http::Uri;
+use http::uri::InvalidUri;
 use serde::Deserialize;
 
-/// The router configuration, as the JSON file gives it.
-#[derive(Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug)]
 pub struct Config {
     pub listen: SocketAddr,
-    /// The largest number of backends that run at the same time.
     pub models_max: NonZeroUsize,
-    /// Whether a request for a model that is not loaded starts its backend.
     pub autoload: bool,
-    /// The program and its first arguments. The router adds the model source, the address and the model name.
-    pub command: CommandPrefix,
-    /// Arguments that each backend gets, before the arguments of its model.
-    pub args: Vec<String>,
-    /// The backend of the model at position N of the sorted model names listens on this port plus N.
-    pub backend_port_base: u16,
-    pub load_timeout_seconds: u64,
-    pub stop_timeout_seconds: u64,
-    /// Each backend writes its output to a file in this directory.
+    pub load_timeout: Duration,
+    pub stop_timeout: Duration,
     pub log_dir: PathBuf,
     pub max_request_bytes: usize,
-    pub models: BTreeMap<String, ModelPreset>,
+    pub models: Vec<Model>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ModelPreset {
-    /// The Hugging Face repository or the path of the model. Without it, the model name is the source.
-    pub model: Option<String>,
-    pub args: Vec<String>,
+#[derive(Debug, Clone)]
+pub struct Model {
+    pub name: String,
+    pub program: String,
+    pub arguments: Vec<String>,
+    pub port: u16,
+    pub health: Uri,
+    pub log_path: PathBuf,
     pub load_on_startup: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ConfigFile {
+    listen: SocketAddr,
+    models_max: NonZeroUsize,
+    autoload: bool,
+    command: CommandPrefix,
+    args: Vec<String>,
+    backend_port_base: u16,
+    load_timeout_seconds: u64,
+    stop_timeout_seconds: u64,
+    log_dir: PathBuf,
+    max_request_bytes: usize,
+    models: BTreeMap<String, ModelPreset>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ModelPreset {
+    model: Option<String>,
+    args: Vec<String>,
+    load_on_startup: bool,
+}
+
+#[derive(Deserialize)]
 #[serde(try_from = "Vec<String>")]
-pub struct CommandPrefix {
-    pub program: String,
-    pub arguments: Vec<String>,
+struct CommandPrefix {
+    program: String,
+    arguments: Vec<String>,
 }
 
 impl TryFrom<Vec<String>> for CommandPrefix {
@@ -57,15 +75,7 @@ impl TryFrom<Vec<String>> for CommandPrefix {
     }
 }
 
-/// The command line and the port of the backend of one model.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Backend {
-    pub program: String,
-    pub arguments: Vec<String>,
-    pub port: u16,
-}
-
-impl Default for Config {
+impl Default for ConfigFile {
     fn default() -> Self {
         Self {
             listen: SocketAddr::from(([127, 0, 0, 1], 8000)),
@@ -94,38 +104,40 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        if config.models.is_empty() {
+        let file: ConfigFile = serde_json::from_str(text).map_err(|error| error.to_string())?;
+        if file.models.is_empty() {
             return Err("`models` holds no model".to_owned());
         }
-        let startup_count = config
+        let startup_count = file
             .models
             .values()
             .filter(|preset| preset.load_on_startup)
             .count();
-        if startup_count > config.models_max.get() {
+        if startup_count > file.models_max.get() {
             return Err(format!(
                 "{startup_count} models have `load_on_startup`, but `models_max` is {}",
-                config.models_max
+                file.models_max
             ));
         }
-        let last_port = usize::from(config.backend_port_base) + config.models.len() - 1;
-        if last_port > usize::from(u16::MAX) {
-            return Err(format!(
-                "`backend_port_base` {} leaves no port for each of the {} models",
-                config.backend_port_base,
-                config.models.len()
-            ));
-        }
-        Ok(config)
-    }
-
-    /// The backend of each model. The ports are stable for one configuration, in the order of the model names.
-    pub fn backends(&self) -> BTreeMap<String, Backend> {
-        (self.backend_port_base..=u16::MAX)
-            .zip(&self.models)
-            .map(|(port, (name, preset))| {
-                let source = preset.model.as_ref().unwrap_or(name);
+        let model_count = file.models.len();
+        let models = file
+            .models
+            .into_iter()
+            .enumerate()
+            .map(|(position, (name, preset))| {
+                let port = u16::try_from(position)
+                    .ok()
+                    .and_then(|offset| file.backend_port_base.checked_add(offset))
+                    .ok_or_else(|| {
+                        format!(
+                            "`backend_port_base` {} leaves no port for each of the {model_count} models",
+                            file.backend_port_base
+                        )
+                    })?;
+                let health = format!("http://127.0.0.1:{port}/health")
+                    .parse()
+                    .map_err(|error: InvalidUri| error.to_string())?;
+                let source = preset.model.as_ref().unwrap_or(&name);
                 let address = [
                     source,
                     "--host",
@@ -133,26 +145,41 @@ impl Config {
                     "--port",
                     &port.to_string(),
                     "--served-model-name",
-                    name,
+                    &name,
                 ]
                 .map(str::to_owned);
-                let arguments = self
+                let arguments = file
                     .command
                     .arguments
                     .iter()
                     .cloned()
                     .chain(address)
-                    .chain(self.args.iter().cloned())
-                    .chain(preset.args.iter().cloned())
+                    .chain(file.args.iter().cloned())
+                    .chain(preset.args)
                     .collect();
-                let backend = Backend {
-                    program: self.command.program.clone(),
+                // A model name can hold `/`. The escape gives each model name a file name of its own.
+                let log_file = format!("{}.log", name.replace('%', "%25").replace('/', "%2F"));
+                Ok(Model {
+                    program: file.command.program.clone(),
                     arguments,
                     port,
-                };
-                (name.clone(), backend)
+                    health,
+                    log_path: file.log_dir.join(log_file),
+                    load_on_startup: preset.load_on_startup,
+                    name,
+                })
             })
-            .collect()
+            .collect::<Result<_, String>>()?;
+        Ok(Self {
+            listen: file.listen,
+            models_max: file.models_max,
+            autoload: file.autoload,
+            load_timeout: Duration::from_secs(file.load_timeout_seconds),
+            stop_timeout: Duration::from_secs(file.stop_timeout_seconds),
+            log_dir: file.log_dir,
+            max_request_bytes: file.max_request_bytes,
+            models,
+        })
     }
 }
 
@@ -174,33 +201,53 @@ mod tests {
         )
         .unwrap();
 
-        let backends = config.backends();
+        let [big, small] = config.models.as_slice() else {
+            panic!("the configuration holds two models");
+        };
+        assert_eq!(big.program, "vllm");
+        assert_eq!(
+            big.arguments,
+            [
+                "serve",
+                "org/big-model",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "9000",
+                "--served-model-name",
+                "big",
+                "--dtype",
+                "auto",
+                "--gpu-memory-utilization",
+                "0.5",
+            ]
+        );
+        assert_eq!(big.port, 9000);
+        assert_eq!(small.port, 9001);
+        assert_eq!(small.arguments[1], "small");
+    }
+
+    #[test]
+    fn each_model_name_has_a_log_file_of_its_own_in_the_log_directory() {
+        let config = Config::parse(
+            r#"{"log_dir": "/logs", "models": {"org/model": {}, "org_model": {}, "org%2Fmodel": {}}}"#,
+        )
+        .unwrap();
+
+        let log_paths: Vec<_> = config
+            .models
+            .iter()
+            .map(|model| model.log_path.to_str().unwrap())
+            .collect();
 
         assert_eq!(
-            backends["big"],
-            Backend {
-                program: "vllm".to_owned(),
-                arguments: [
-                    "serve",
-                    "org/big-model",
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    "9000",
-                    "--served-model-name",
-                    "big",
-                    "--dtype",
-                    "auto",
-                    "--gpu-memory-utilization",
-                    "0.5",
-                ]
-                .map(str::to_owned)
-                .to_vec(),
-                port: 9000,
-            }
+            log_paths,
+            [
+                "/logs/org%252Fmodel.log",
+                "/logs/org%2Fmodel.log",
+                "/logs/org_model.log"
+            ]
         );
-        assert_eq!(backends["small"].port, 9001);
-        assert_eq!(backends["small"].arguments[1], "small");
     }
 
     #[test]

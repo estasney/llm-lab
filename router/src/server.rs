@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -28,7 +29,6 @@ pub struct App {
     pub max_request_bytes: usize,
 }
 
-/// The router answers the model commands itself and forwards each other request to the backend of its model.
 pub fn routes(app: App) -> Router {
     Router::new()
         .route("/health", get(async || Json(json!({"status": "ok"}))))
@@ -73,7 +73,6 @@ impl ApiError {
 
     fn from_acquire(model: &str, error: AcquireError) -> Self {
         match error {
-            AcquireError::UnknownModel => Self::unknown_model(model),
             AcquireError::NotLoaded => Self {
                 status: StatusCode::CONFLICT,
                 kind: "invalid_request_error",
@@ -105,6 +104,7 @@ struct ModelEntry {
 struct StatusEntry {
     value: &'static str,
     args: Vec<String>,
+    log: PathBuf,
     #[serde(flatten)]
     failure: Option<FailureEntry>,
 }
@@ -121,20 +121,24 @@ async fn list_models(State(app): State<App>) -> Json<Value> {
         .registry
         .report()
         .into_iter()
-        .map(|model| {
-            let (value, failure) = match model.state {
+        .map(|report| {
+            let (value, failure) = match report.state {
                 ModelState::Unloaded { failure } => ("unloaded", failure),
                 ModelState::Loading => ("loading", None),
                 ModelState::Loaded => ("loaded", None),
                 ModelState::Unloading => ("unloading", None),
             };
             ModelEntry {
-                id: model.name,
+                id: report.model.name.clone(),
                 object: "model",
                 owned_by: "llm-lab-router",
                 status: StatusEntry {
                     value,
-                    args: model.command,
+                    args: std::iter::once(&report.model.program)
+                        .chain(&report.model.arguments)
+                        .cloned()
+                        .collect(),
+                    log: report.model.log_path.clone(),
                     failure: failure.map(|failure| FailureEntry {
                         failed: true,
                         exit_code: failure.exit_code,
@@ -163,17 +167,17 @@ async fn load_model(
     Query(query): Query<WaitQuery>,
     Json(target): Json<Target>,
 ) -> Result<Json<Value>, ApiError> {
-    if !app.registry.knows(&target.model) {
-        return Err(ApiError::unknown_model(&target.model));
-    }
+    let model = app
+        .registry
+        .find(&target.model)
+        .ok_or_else(|| ApiError::unknown_model(&target.model))?;
     if query.wait {
         app.registry
-            .acquire(&target.model, true)
+            .acquire(model, true)
             .await
             .map_err(|error| ApiError::from_acquire(&target.model, error))?;
     } else {
-        // The registry records a load that fails, and `GET /models` shows it.
-        tokio::spawn(async move { app.registry.acquire(&target.model, true).await });
+        app.registry.start_load(model);
     }
     Ok(Json(json!({"success": true})))
 }
@@ -183,10 +187,11 @@ async fn unload_model(
     Query(query): Query<WaitQuery>,
     Json(target): Json<Target>,
 ) -> Result<Json<Value>, ApiError> {
-    app.registry
-        .unload(&target.model, query.wait)
-        .await
-        .map_err(|error| ApiError::from_acquire(&target.model, error))?;
+    let model = app
+        .registry
+        .find(&target.model)
+        .ok_or_else(|| ApiError::unknown_model(&target.model))?;
+    app.registry.unload(model, query.wait).await;
     Ok(Json(json!({"success": true})))
 }
 
@@ -211,18 +216,22 @@ async fn forward(State(app): State<App>, request: Request) -> Result<Response, A
     let Query(query) = Query::<RouteQuery>::try_from_uri(&parts.uri)
         .map_err(|rejection| ApiError::invalid_request(rejection.body_text()))?;
     // The `model` field of a JSON body names the model. A request without it names the model in the query.
-    let model = serde_json::from_slice::<RouteBody>(&body)
+    let name = serde_json::from_slice::<RouteBody>(&body)
         .map(|body| body.model)
         .ok()
         .or(query.model)
         .ok_or_else(|| {
             ApiError::invalid_request("the model name is missing from the request".to_owned())
         })?;
+    let model = app
+        .registry
+        .find(&name)
+        .ok_or_else(|| ApiError::unknown_model(&name))?;
     let lease = app
         .registry
-        .acquire(&model, query.autoload.unwrap_or(app.autoload))
+        .acquire(model, query.autoload.unwrap_or(app.autoload))
         .await
-        .map_err(|error| ApiError::from_acquire(&model, error))?;
+        .map_err(|error| ApiError::from_acquire(&name, error))?;
 
     let path = parts.uri.path_and_query().map_or("/", PathAndQuery::as_str);
     let mut headers = parts.headers;
@@ -243,7 +252,7 @@ async fn forward(State(app): State<App>, request: Request) -> Result<Response, A
         .map_err(|error| ApiError {
             status: StatusCode::BAD_GATEWAY,
             kind: "server_error",
-            message: format!("the backend of `{model}` did not answer: {error}"),
+            message: format!("the backend of `{name}` did not answer: {error}"),
         })?;
     let (mut parts, body) = response.into_parts();
     remove_connection_headers(&mut parts.headers);
@@ -256,7 +265,6 @@ async fn forward(State(app): State<App>, request: Request) -> Result<Response, A
     ))
 }
 
-/// Removes the headers that apply to one connection and not to the message.
 fn remove_connection_headers(headers: &mut HeaderMap) {
     for name in [
         CONNECTION,
