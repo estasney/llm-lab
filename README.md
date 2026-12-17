@@ -174,24 +174,26 @@ The images use CUDA 13.2. Rent only offers whose driver supports CUDA 13.2 or ne
 
 ## Images
 
-`docker/base/Dockerfile` builds two images that hold the parts that change slowly. They hold no llm-lab code and no job code.
+The directory `docker` holds one Dockerfile for each image. The images hold the parts that change slowly. They hold no llm-lab code and no job code.
 
 - `llm-lab-vllm` holds vLLM in `/opt/vllm`.
 - `llm-lab-unsloth` holds the training stack (Unsloth, TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/unsloth`.
 
-The two images share the layers of the `base` stage: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
+The two images start from the `base` image and share its layers: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
 
 JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
+
+`docker-bake.hcl` connects the Dockerfiles and holds each version. A Dockerfile has no default versions, so build an image only with `docker buildx bake`.
 
 The Image workflow builds the targets `vllm` and `unsloth` and pushes them to `ghcr.io/estasney/llm-lab-vllm` and `ghcr.io/estasney/llm-lab-unsloth` with the tags `<commit SHA>`, `<version tag>` and `latest` for each new version.
 
 To build an image yourself, run this from the repository root with the target `vllm` or `unsloth`:
 
 ```sh
-docker build -f docker/base/Dockerfile --target <target> -t <registry>/llm-lab-<target>:<tag> .
+docker buildx bake <target> --set "<target>.tags=<registry>/llm-lab-<target>:<tag>"
 ```
 
-The build args:
+An environment variable with the name of a bake variable replaces its value. The bake variables:
 
 - `CUDA_IMAGE`: the parent image. It is a CUDA devel image, because vLLM compiles GPU kernels at runtime with `nvcc`.
 - `UV_IMAGE`: the image that supplies uv.

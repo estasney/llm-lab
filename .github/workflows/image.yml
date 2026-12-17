@@ -36,16 +36,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: docker/base/Dockerfile
-          target: ${{ matrix.target }}
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:${{ github.sha }}
-            ${{ env.IMAGE }}:${{ github.ref_name }}
-            ${{ env.IMAGE }}:latest
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
-          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max
+      - name: Build and push the image
+        env:
+          TARGET: ${{ matrix.target }}
+          COMMIT: ${{ github.sha }}
+          VERSION: ${{ github.ref_name }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: >
+          docker buildx bake "$TARGET" --push
+          --set "$TARGET.tags=$IMAGE:$COMMIT"
+          --set "$TARGET.tags=$IMAGE:$VERSION"
+          --set "$TARGET.tags=$IMAGE:latest"
+          --set "$TARGET.labels.org.opencontainers.image.source=$SOURCE"
+          --set "*.cache-from=type=registry,ref=$IMAGE:buildcache"
+          --set "$TARGET.cache-to=type=registry,ref=$IMAGE:buildcache,mode=max"
