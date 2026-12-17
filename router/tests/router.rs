@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -23,13 +24,14 @@ use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 static ROUTERS_STARTED: AtomicU16 = AtomicU16::new(0);
 
 /// The HTTP side of a backend. It runs in the test, and the router starts a `sleep` process as the backend process.
+/// The test gets the socket of each load from the status of the model.
 #[derive(Clone)]
 struct FakeBackend {
     model: String,
@@ -87,6 +89,35 @@ impl http_body::Body for ChunkBody {
     }
 }
 
+async fn serve_each_backend_socket(
+    client: Client<HttpConnector, Full<Bytes>>,
+    models_url: String,
+    ready: Arc<AtomicBool>,
+) {
+    let mut served_sockets = HashSet::new();
+    // The request fails after the router has ended.
+    while let Ok(response) = client.get(models_url.parse().unwrap()).await {
+        let text = response.into_body().collect().await.unwrap().to_bytes();
+        let models: Value = serde_json::from_slice(&text).unwrap();
+        for entry in models["data"].as_array().unwrap() {
+            if let Some(socket) = entry["status"]["socket"].as_str()
+                && served_sockets.insert(socket.to_owned())
+            {
+                let listener = UnixListener::bind(socket).unwrap();
+                let app = Router::new()
+                    .route("/health", get(answer_health))
+                    .fallback(answer_request)
+                    .with_state(FakeBackend {
+                        model: entry["id"].as_str().unwrap().to_owned(),
+                        ready: Arc::clone(&ready),
+                    });
+                tokio::spawn(async move { axum::serve(listener, app).await });
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 struct RouterProcess {
     process: Child,
     url: String,
@@ -97,23 +128,8 @@ struct RouterProcess {
 impl RouterProcess {
     async fn start(options: &[&str], backends: Value) -> Self {
         let number = ROUTERS_STARTED.fetch_add(1, Ordering::Relaxed);
-        let listen_port = 21000 + 16 * number;
-        let backend_port_base = listen_port + 1;
+        let listen_port = 21000 + number;
         let backends_ready = Arc::new(AtomicBool::new(true));
-        // The router gives the model at position N of the sorted names the port base plus N.
-        for (port, model) in
-            (backend_port_base..).zip(backends["models"].as_object().unwrap().keys())
-        {
-            let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-            let app = Router::new()
-                .route("/health", get(answer_health))
-                .fallback(answer_request)
-                .with_state(FakeBackend {
-                    model: model.clone(),
-                    ready: Arc::clone(&backends_ready),
-                });
-            tokio::spawn(async move { axum::serve(listener, app).await });
-        }
 
         let mut backends = backends;
         if backends.get("command").is_none() {
@@ -129,7 +145,6 @@ impl RouterProcess {
             process: Command::new(Path::new(env!("CARGO_BIN_EXE_llm-lab-router")))
                 .arg(backends_path)
                 .args(["--listen", &format!("127.0.0.1:{listen_port}")])
-                .args(["--backend-port-base", &backend_port_base.to_string()])
                 .args(["--stop-timeout-seconds", "2"])
                 .args(options)
                 .spawn()
@@ -148,6 +163,11 @@ impl RouterProcess {
             assert!(Instant::now() < deadline, "the router did not start");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        tokio::spawn(serve_each_backend_socket(
+            router.client.clone(),
+            format!("{}/models", router.url),
+            Arc::clone(&router.backends_ready),
+        ));
         router
     }
 
@@ -268,7 +288,7 @@ async fn model_list_has_the_openai_shape() {
 }
 
 #[tokio::test]
-async fn backend_command_holds_source_address_name_and_arguments_in_order() {
+async fn backend_command_holds_source_name_and_arguments_in_order() {
     let router = RouterProcess::start(
         &[],
         json!({
@@ -285,15 +305,10 @@ async fn backend_command_holds_source_address_name_and_arguments_in_order() {
     let big = router.find_status("big").await["args"].clone();
     let small = router.find_status("small").await["args"].clone();
 
-    let big_port: u16 = big[5].as_str().unwrap().parse().unwrap();
     assert_eq!(
         big.as_array().unwrap()[1..],
         [
             "org/big-model",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &big_port.to_string(),
             "--served-model-name",
             "big",
             "--dtype",
@@ -304,7 +319,34 @@ async fn backend_command_holds_source_address_name_and_arguments_in_order() {
         .map(Value::from)
     );
     assert_eq!(small[1], "small");
-    assert_eq!(small[5], (big_port + 1).to_string());
+}
+
+#[tokio::test]
+async fn backend_process_gets_the_socket_that_the_status_shows() {
+    let arguments_path =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("backend-process-arguments");
+    let write_arguments_then_sleep = r#"printf '%s\n' "$@" > "$0"; exec sleep 600"#;
+    let router = RouterProcess::start(
+        &[],
+        json!({
+            "command": ["sh", "-c", write_arguments_then_sleep, arguments_path],
+            "models": {"a": {}}
+        }),
+    )
+    .await;
+
+    router
+        .post("/models/load?wait=true", json!({"model": "a"}))
+        .await;
+    let socket = router.find_status("a").await["socket"].clone();
+    router
+        .post("/models/unload?wait=true", json!({"model": "a"}))
+        .await;
+
+    let arguments = std::fs::read_to_string(arguments_path).unwrap();
+    let last_arguments: Vec<&str> = arguments.lines().rev().take(2).collect();
+    assert_eq!(last_arguments, [socket.as_str().unwrap(), "--uds"]);
+    assert_eq!(router.find_status("a").await.get("socket"), None);
 }
 
 #[tokio::test]
@@ -353,6 +395,36 @@ async fn model_with_a_request_in_flight_is_not_unloaded_for_another_model() {
     assert_eq!(other_answer.0, StatusCode::OK);
     assert_eq!(other_answer.1["served_by"], "b");
     assert!(slow_end < other_end);
+}
+
+#[tokio::test]
+async fn load_in_progress_is_not_stopped_for_another_model() {
+    let router = RouterProcess::start(&[], json!({"models": {"a": {}, "b": {}}})).await;
+    router.backends_ready.store(false, Ordering::Relaxed);
+
+    let request_a = router.post("/v1/completions", json!({"model": "a"}));
+    let request_b = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        router.post("/v1/completions", json!({"model": "b"})).await
+    };
+    let states_during_the_load = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let state_a = router.find_status("a").await["value"].clone();
+        let state_b = router.find_status("b").await["value"].clone();
+        let process_count = router.backend_processes().len();
+        router.backends_ready.store(true, Ordering::Relaxed);
+        (state_a, state_b, process_count)
+    };
+    let ((status_a, answer_a), (status_b, answer_b), (state_a, state_b, process_count)) =
+        tokio::join!(request_a, request_b, states_during_the_load);
+
+    assert_eq!(state_a, "loading");
+    assert_eq!(state_b, "unloaded");
+    assert_eq!(process_count, 1);
+    assert_eq!(status_a, StatusCode::OK);
+    assert_eq!(answer_a["served_by"], "a");
+    assert_eq!(status_b, StatusCode::OK);
+    assert_eq!(answer_b["served_by"], "b");
 }
 
 #[tokio::test]
@@ -484,7 +556,7 @@ async fn streamed_answer_arrives_chunk_by_chunk() {
 }
 
 #[tokio::test]
-async fn ninety_six_parallel_requests_get_their_answers() {
+async fn ninety_six_parallel_requests_start_one_backend_and_get_their_answers() {
     let router = Arc::new(RouterProcess::start(&[], json!({"models": {"a": {}}})).await);
 
     let mut requests = JoinSet::new();
@@ -512,6 +584,7 @@ async fn ninety_six_parallel_requests_get_their_answers() {
             .map(|index| (StatusCode::OK, index))
             .collect::<Vec<_>>()
     );
+    assert_eq!(router.backend_processes().len(), 1);
 }
 
 #[tokio::test]

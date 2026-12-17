@@ -68,33 +68,14 @@ fn router_refuses_an_unknown_key_in_the_backend_file() {
 }
 
 #[test]
-fn router_refuses_backend_ports_above_the_port_range() {
-    let refusal = refusal_of(
-        "port_range",
-        |router| {
-            router.args(["--backend-port-base", "65535"]);
-        },
-        r#"{"models": {"a": {}, "b": {}}}"#,
-    );
-
-    assert!(
-        refusal.contains("the backend port base 65535 leaves no port for each of the 2 models"),
-        "{refusal}"
-    );
-}
-
-#[test]
 fn router_reads_an_option_from_its_environment_variable() {
     let refusal = refusal_of(
         "environment_option",
         |router| {
-            router.env("LLM_LAB_ROUTER_BACKEND_PORT_BASE", "65535");
+            router.env("LLM_LAB_ROUTER_MODELS_MAX", "0");
         },
-        r#"{"models": {"a": {}, "b": {}}}"#,
+        r#"{"models": {"a": {}}}"#,
     );
 
-    assert!(
-        refusal.contains("the backend port base 65535 leaves no port for each of the 2 models"),
-        "{refusal}"
-    );
+    assert!(refusal.contains("--models-max"), "{refusal}");
 }

@@ -5,8 +5,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
-use http::Uri;
-use http::uri::InvalidUri;
 use serde::Deserialize;
 
 /// Gives many vLLM models one address.
@@ -33,14 +31,9 @@ pub struct Arguments {
     #[arg(long, env = "LLM_LAB_ROUTER_MODELS_MAX", default_value = "1")]
     models_max: NonZeroUsize,
 
-    /// Do not load a model on a request
+    /// Refuse a request for a model that is not loaded. Without this option, such a request loads the model
     #[arg(long, env = "LLM_LAB_ROUTER_NO_AUTOLOAD")]
     no_autoload: bool,
-
-    /// Port of the backend of the first model. The model at position N of the sorted model names gets this port
-    /// plus N
-    #[arg(long, env = "LLM_LAB_ROUTER_BACKEND_PORT_BASE", default_value_t = 8100)]
-    backend_port_base: u16,
 
     /// Time after which a load fails. It includes the model download
     #[arg(
@@ -78,8 +71,6 @@ pub struct Model {
     pub name: String,
     pub program: String,
     pub arguments: Vec<String>,
-    pub port: u16,
-    pub health: Uri,
     pub load_on_startup: bool,
 }
 
@@ -153,54 +144,32 @@ impl Config {
                 arguments.models_max
             ));
         }
-        let model_count = backends.models.len();
         let models = backends
             .models
             .into_iter()
-            .enumerate()
-            .map(|(position, (name, preset))| {
-                let port = u16::try_from(position)
-                    .ok()
-                    .and_then(|offset| arguments.backend_port_base.checked_add(offset))
-                    .ok_or_else(|| {
-                        format!(
-                            "the backend port base {} leaves no port for each of the {model_count} models",
-                            arguments.backend_port_base
-                        )
-                    })?;
-                let health = format!("http://127.0.0.1:{port}/health")
-                    .parse()
-                    .map_err(|error: InvalidUri| error.to_string())?;
+            .map(|(name, preset)| {
                 let source = preset.model.as_ref().unwrap_or(&name);
-                let address = [
-                    source,
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    &port.to_string(),
-                    "--served-model-name",
-                    &name,
-                ]
-                .map(str::to_owned);
                 let arguments = backends
                     .command
                     .arguments
                     .iter()
                     .cloned()
-                    .chain(address)
+                    .chain([
+                        source.clone(),
+                        "--served-model-name".to_owned(),
+                        name.clone(),
+                    ])
                     .chain(backends.args.iter().cloned())
                     .chain(preset.args)
                     .collect();
-                Ok(Model {
+                Model {
                     program: backends.command.program.clone(),
                     arguments,
-                    port,
-                    health,
                     load_on_startup: preset.load_on_startup,
                     name,
-                })
+                }
             })
-            .collect::<Result<_, String>>()?;
+            .collect();
         Ok(Self {
             listen: arguments.listen,
             models_max: arguments.models_max,

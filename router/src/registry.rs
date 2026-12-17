@@ -1,11 +1,13 @@
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use http::Uri;
 use http_body_util::Full;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
+use hyperlocal::UnixConnector;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -14,7 +16,7 @@ use tokio::sync::Notify;
 
 use crate::config::{Config, Model};
 
-pub type BackendClient = Client<HttpConnector, Full<Bytes>>;
+pub type BackendClient = Client<UnixConnector, Full<Bytes>>;
 
 /// A backend holds one of `models_max` places from the start of its load until its process has ended. When no place
 /// is free, a request for a model that is not loaded stops the idle backend that was used least recently. A backend
@@ -26,6 +28,7 @@ pub struct Registry {
     load_timeout: Duration,
     stop_timeout: Duration,
     client: BackendClient,
+    socket_directory: PathBuf,
     state: Mutex<State>,
     changes: Notify,
 }
@@ -82,6 +85,7 @@ pub enum AcquireError {
 pub struct ModelReport<'a> {
     pub model: &'a Model,
     pub state: ModelState,
+    pub socket: Option<PathBuf>,
 }
 
 pub enum ModelState {
@@ -96,7 +100,7 @@ pub struct Lease {
     registry: Arc<Registry>,
     model: ModelId,
     generation: u64,
-    pub port: u16,
+    pub socket: PathBuf,
 }
 
 impl Drop for Lease {
@@ -167,7 +171,7 @@ impl Waiter<'_> {
                             registry: Arc::clone(registry),
                             model: self.model,
                             generation: *generation,
-                            port: registry.models[self.model.0].port,
+                            socket: registry.socket(*generation),
                         });
                     }
                     Phase::Loading { generation } => awaited_generation = Some(*generation),
@@ -198,7 +202,7 @@ enum Ending {
 }
 
 impl Registry {
-    pub fn new(config: &Config, client: BackendClient) -> Arc<Self> {
+    pub fn new(config: &Config, client: BackendClient, socket_directory: PathBuf) -> Arc<Self> {
         let slots = config
             .models
             .iter()
@@ -213,6 +217,7 @@ impl Registry {
             load_timeout: config.load_timeout,
             stop_timeout: config.stop_timeout,
             client,
+            socket_directory,
             state: Mutex::new(State {
                 slots,
                 last_generation: 0,
@@ -244,6 +249,10 @@ impl Registry {
                     Phase::Loaded { .. } => ModelState::Loaded,
                     Phase::Unloading { .. } => ModelState::Unloading,
                 },
+                socket: slot
+                    .phase
+                    .generation()
+                    .map(|generation| self.socket(generation)),
             })
             .collect()
     }
@@ -388,15 +397,22 @@ impl Registry {
         None
     }
 
+    /// Each load has a socket of its own, so a load does not find the file of an earlier load.
+    fn socket(&self, generation: u64) -> PathBuf {
+        self.socket_directory.join(format!("{generation}.sock"))
+    }
+
     async fn supervise(self: Arc<Self>, id: ModelId, generation: u64) {
         let model = &self.models[id.0];
-        let failure = match spawn(model) {
+        let socket = self.socket(generation);
+        let failure = match spawn(model, &socket) {
             Ok((mut child, group)) => {
                 eprintln!(
-                    "llm-lab-router: {}: loading on port {} in process {group}",
-                    model.name, model.port
+                    "llm-lab-router: {}: loading on socket {} in process {group}",
+                    model.name,
+                    socket.display()
                 );
-                let ending = self.await_ending(id, generation, &mut child).await;
+                let ending = self.await_ending(id, generation, &socket, &mut child).await;
                 self.end_process_group(model, group, &mut child).await;
                 match ending {
                     Ending::UnloadRequested => None,
@@ -431,13 +447,19 @@ impl Registry {
         self.changes.notify_waiters();
     }
 
-    async fn await_ending(&self, id: ModelId, generation: u64, child: &mut Child) -> Ending {
-        let model = &self.models[id.0];
+    async fn await_ending(
+        &self,
+        id: ModelId,
+        generation: u64,
+        socket: &Path,
+        child: &mut Child,
+    ) -> Ending {
+        let health = hyperlocal::Uri::new(socket, "/health").into();
         let ending_before_ready = tokio::select! {
             status = child.wait() => Some(Ending::Exited(status)),
             () = tokio::time::sleep(self.load_timeout) => Some(Ending::LoadTimeout),
             () = self.await_unload_request(id, generation) => Some(Ending::UnloadRequested),
-            () = self.await_health(model) => None,
+            () = self.await_health(health) => None,
         };
         if let Some(ending) = ending_before_ready {
             return ending;
@@ -451,7 +473,7 @@ impl Registry {
                     in_flight: 0,
                     last_used: Instant::now(),
                 };
-                eprintln!("llm-lab-router: {}: loaded", model.name);
+                eprintln!("llm-lab-router: {}: loaded", self.models[id.0].name);
             }
         }
         self.changes.notify_waiters();
@@ -472,9 +494,9 @@ impl Registry {
         .await;
     }
 
-    async fn await_health(&self, model: &Model) {
+    async fn await_health(&self, health: Uri) {
         loop {
-            if let Ok(response) = self.client.get(model.health.clone()).await
+            if let Ok(response) = self.client.get(health.clone()).await
                 && response.status().is_success()
             {
                 return;
@@ -506,10 +528,12 @@ impl Registry {
     }
 }
 
-fn spawn(model: &Model) -> std::io::Result<(Child, Pid)> {
+fn spawn(model: &Model, socket: &Path) -> std::io::Result<(Child, Pid)> {
     // The backend leads a process group of its own, so a signal to the group reaches its child processes.
     let child = Command::new(&model.program)
         .args(&model.arguments)
+        .arg("--uds")
+        .arg(socket)
         .stdin(Stdio::null())
         .process_group(0)
         .kill_on_drop(true)

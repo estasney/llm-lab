@@ -7,8 +7,8 @@ use std::process::ExitCode;
 use axum::serve::ListenerExt;
 use clap::Parser;
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use hyperlocal::UnixConnector;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -30,16 +30,18 @@ async fn main() -> ExitCode {
 async fn run() -> Result<(), String> {
     let config = Config::read(Arguments::parse())?;
 
-    // Without TCP_NODELAY, the kernel holds back the small chunks of a streamed answer.
-    let mut connector = HttpConnector::new();
-    connector.set_nodelay(true);
-    let client = Client::builder(TokioExecutor::new()).build(connector);
-    let registry = Registry::new(&config, client.clone());
+    let socket_directory = tempfile::Builder::new()
+        .prefix("llm-lab-router-")
+        .tempdir()
+        .map_err(|error| format!("cannot make the directory of the backend sockets: {error}"))?;
+    let client = Client::builder(TokioExecutor::new()).build(UnixConnector);
+    let registry = Registry::new(&config, client.clone(), socket_directory.path().to_owned());
 
     let listener = TcpListener::bind(config.listen)
         .await
         .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?
         .tap_io(|stream| {
+            // Without TCP_NODELAY, the kernel holds back the small chunks of a streamed answer.
             if let Err(error) = stream.set_nodelay(true) {
                 eprintln!("llm-lab-router: cannot set TCP_NODELAY on a connection: {error}");
             }

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -103,6 +104,8 @@ struct ModelEntry {
 struct StatusEntry {
     value: &'static str,
     args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    socket: Option<PathBuf>,
     #[serde(flatten)]
     failure: Option<FailureEntry>,
 }
@@ -136,6 +139,7 @@ async fn list_models(State(app): State<App>) -> Json<Value> {
                         .chain(&report.model.arguments)
                         .cloned()
                         .collect(),
+                    socket: report.socket,
                     failure: failure.map(|failure| FailureEntry {
                         failed: true,
                         exit_code: failure.exit_code,
@@ -237,9 +241,7 @@ async fn forward(State(app): State<App>, request: Request) -> Result<Response, A
     headers.remove(CONTENT_LENGTH);
     let mut backend_request = http::Request::new(Full::new(body));
     *backend_request.method_mut() = parts.method;
-    *backend_request.uri_mut() = format!("http://127.0.0.1:{}{path}", lease.port)
-        .parse()
-        .map_err(|error| ApiError::invalid_request(format!("the path is not valid: {error}")))?;
+    *backend_request.uri_mut() = hyperlocal::Uri::new(&lease.socket, path).into();
     *backend_request.headers_mut() = headers;
 
     let response = app
