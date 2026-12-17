@@ -6,6 +6,8 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 
 The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`. The package holds the command-line tool `llm-lab`, which runs on your machine.
 
+The directory `router` holds a Rust program, `llm-lab-router`. It is part of the `llm-lab-vllm` image and not of the PyPI package. See [Model router](#model-router).
+
 The code of a job is not part of this repository. See [Code of a job](#code-of-a-job).
 
 ## Job manifest
@@ -152,6 +154,80 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 4. Send requests to `http://127.0.0.1:8000/v1`. The requests fail until vLLM has loaded the model.
 5. Run `llm-lab jobs destroy <name>` when you do not need the server.
 
+## Model router
+
+One `vllm serve` process serves one model. `llm-lab-router` is an HTTP proxy in the `llm-lab-vllm` image that gives many models one address. It starts one `vllm serve` process for each loaded model and sends each request to the process of its model. Its commands follow the router mode of llama.cpp.
+
+### Start
+
+Set `LLM_LAB_ROUTER_CONFIG` in the `environment` of the manifest. The value is the configuration as JSON. The entrypoint of the image then starts the router beside the command of the job, for example beside `jupyter-lab`.
+
+```yaml
+environment:
+  LLM_LAB_ROUTER_CONFIG: >-
+    {"models_max": 2,
+     "models": {
+       "small": {"model": "<repository>", "args": ["--gpu-memory-utilization", "0.3"]},
+       "large": {"model": "<repository>", "args": ["--gpu-memory-utilization", "0.55"]}}}
+```
+
+Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `large`. The router does not restart after it stops. It writes its messages to the instance log.
+
+To start the router yourself, run `llm-lab-router <config.json>`.
+
+### Configuration
+
+- `models`: an object from model name to model settings. It must hold one model or more. Requests use the model name.
+  - `model`: the Hugging Face repository or the path. Default: the model name.
+  - `args`: more arguments of `vllm serve` for this model.
+  - `load_on_startup`: the router loads the model when it starts. Default: `false`.
+- `models_max`: the largest number of models that are loaded at the same time. Default: 1.
+- `autoload`: a request for a model that is not loaded loads it. Default: `true`.
+- `args`: arguments of `vllm serve` for each model.
+- `listen`: the address of the router. Default: `127.0.0.1:8000`.
+- `backend_port_base`: the model at position N of the sorted model names listens on this port plus N. Default: 8100.
+- `load_timeout_seconds`: the load fails when vLLM is not ready after this time. The time includes the model download. Default: 1800.
+- `stop_timeout_seconds`: the router sends SIGKILL when the process has not ended this long after SIGTERM. Default: 10.
+- `log_dir`: the output of each vLLM process goes to `<log_dir>/<model name>.log`. Default: `/var/log/llm-lab-router`.
+- `max_request_bytes`: the largest request body. Default: 64 MiB.
+- `command`: the program that the router starts for a model. Default: `["vllm", "serve"]`.
+
+The router refuses a configuration with an unknown key.
+
+`models_max` counts processes and not GPU memory. Each vLLM process reserves the share of the GPU memory that `--gpu-memory-utilization` gives, and the vLLM default is 0.9. With `models_max` above 1, set the share of each model so that the shares of the loaded models fit.
+
+### Commands
+
+- `GET /models` and `GET /v1/models`: the models and the `status` of each. `status.value` is `unloaded`, `loading`, `loaded` or `unloading`, and `status.args` is the command of the process. After a load that failed, the status also holds `failed`, `exit_code` and `message`.
+- `POST /models/load` with the body `{"model": "<name>"}`: loads the model.
+- `POST /models/unload` with the same body: stops the process of the model after its requests in flight have ended.
+- `GET /health`: answers 200 when the router runs.
+
+The two `POST` commands answer `{"success": true}` at once. With `?wait=true`, they answer after the model is loaded or after its process has ended.
+
+The router forwards each other request to the process of its model and streams the answer. The `model` field of a JSON body names the model. A request without that field, such as `GET /metrics` or a multipart upload, names the model in the query: `?model=<name>`. `?autoload=true` or `?autoload=false` replaces the `autoload` setting for one request.
+
+A request for a model that is not ready waits until the model is loaded. Set a client timeout that is longer than the load time.
+
+### Which model stops
+
+A model is idle when no request uses it and no request waits for it. When `models_max` models are loaded and a request needs a different model, the router stops the idle model that was used least recently. It does not stop a model that is not idle, so the request waits until a model becomes idle. If the requests for the loaded models never stop, the request for the different model waits without an end. Set `models_max` to the number of models that get requests at the same time.
+
+### Errors
+
+An error is a JSON object with the fields `error.message`, `error.type` and `error.code`.
+
+- 400: the request names no model.
+- 404: the configuration has no model with that name.
+- 409: the model is not loaded, and autoload is off.
+- 500: the load of the model failed. `GET /models` and the log file of the model show the cause.
+- 502: the vLLM process did not answer.
+- 503: the router stops.
+
+### Development
+
+`make check-router` runs the formatter, the linter and the tests of the router. The tests start the router with the stub backend of `router/examples/stub_backend.rs`, so they need no GPU.
+
 ## Notebook session
 
 A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `Unsloth` in `llm-lab-unsloth`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
@@ -176,7 +252,7 @@ The images use CUDA 13.2. Rent only offers whose driver supports CUDA 13.2 or ne
 
 The directory `docker` holds one Dockerfile for each image. The images hold the parts that change slowly. They hold no llm-lab code and no job code.
 
-- `llm-lab-vllm` holds vLLM in `/opt/vllm`.
+- `llm-lab-vllm` holds vLLM in `/opt/vllm` and `llm-lab-router`. See [Model router](#model-router).
 - `llm-lab-unsloth` holds the training stack (Unsloth, TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/unsloth`.
 
 The two images start from the `base` image and share its layers: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
@@ -197,6 +273,7 @@ An environment variable with the name of a bake variable replaces its value. The
 
 - `CUDA_IMAGE`: the parent image. It is a CUDA devel image, because vLLM compiles GPU kernels at runtime with `nvcc`.
 - `UV_IMAGE`: the image that supplies uv.
+- `RUST_IMAGE`: the image that builds `llm-lab-router`.
 - `PYTHON_VERSION`: the Python version, which uv installs.
 - `VLLM_COMMIT`: the vLLM commit on `main`. The build installs the wheel that vLLM publishes for that commit and `TORCH_BACKEND`.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.
