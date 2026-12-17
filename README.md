@@ -6,6 +6,8 @@ llm-lab runs jobs on rented Vast.ai GPU instances and manages their lifecycle. A
 
 The repository holds one Python package. Its name on PyPI is `llm-lab-runtime`, and its import name is `llm_lab`. The package holds the command-line tool `llm-lab`, which runs on your machine.
 
+The directory `router` holds a Rust program, `llm-lab-router`. It is part of the `llm-lab-vllm` image and not of the PyPI package. See [Model router](#model-router).
+
 The code of a job is not part of this repository. See [Code of a job](#code-of-a-job).
 
 ## Job manifest
@@ -152,6 +154,32 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 4. Send requests to `http://127.0.0.1:8000/v1`. The requests fail until vLLM has loaded the model.
 5. Run `llm-lab jobs destroy <name>` when you do not need the server.
 
+## Model router
+
+One `vllm serve` process serves one model. `llm-lab-router` is an HTTP proxy in the `llm-lab-vllm` image that gives many models one address. It starts one `vllm serve` process for each loaded model and sends each request to the process of its model. Its commands follow the router mode of llama.cpp.
+
+`llm-lab-router --help` describes the options, their environment variables and the backend definition.
+
+To start the router beside the command of a job, set `LLM_LAB_ROUTER_BACKENDS` in the `environment` of the manifest:
+
+```yaml
+environment:
+  LLM_LAB_ROUTER_MODELS_MAX: "2"
+  LLM_LAB_ROUTER_BACKENDS: >-
+    {"models": {
+       "small": {"model": "<repository>", "args": ["--gpu-memory-utilization", "0.3"]},
+       "large": {"model": "<repository>", "args": ["--gpu-memory-utilization", "0.55"]}}}
+```
+
+Each vLLM process reserves the share of the GPU memory that `--gpu-memory-utilization` gives, so set the shares of the loaded models to fit.
+
+Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `large`. The router and each vLLM process write to the instance log.
+
+- The `model` field of a JSON body names the model. `?model=<name>` names it for other requests.
+- `GET /models`: the models, the status of each, and the Unix socket of each backend that runs.
+- `POST /models/load` and `POST /models/unload` with the body `{"model": "<name>"}`. `?wait=true` waits for the result.
+- `?autoload=true` or `?autoload=false` replaces the autoload setting for one request.
+
 ## Notebook session
 
 A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `Unsloth` in `llm-lab-unsloth`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
@@ -176,12 +204,14 @@ The images use CUDA 13.2. Rent only offers whose driver supports CUDA 13.2 or ne
 
 The directory `docker` holds one Dockerfile for each image. The images hold the parts that change slowly. They hold no llm-lab code and no job code.
 
-- `llm-lab-vllm` holds vLLM in `/opt/vllm`.
+- `llm-lab-vllm` holds vLLM in `/opt/vllm` and `llm-lab-router`. See [Model router](#model-router).
 - `llm-lab-unsloth` holds the training stack (Unsloth, TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/unsloth`.
 
 The two images start from the `base` image and share its layers: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
 
 JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
+
+`docker/router/Dockerfile` builds `llm-lab-router` on the base image, and the vLLM image copies the program from that build.
 
 `docker-bake.hcl` connects the Dockerfiles and holds each version. A Dockerfile has no default versions, so build an image only with `docker buildx bake`.
 
@@ -197,6 +227,7 @@ An environment variable with the name of a bake variable replaces its value. The
 
 - `CUDA_IMAGE`: the parent image. It is a CUDA devel image, because vLLM compiles GPU kernels at runtime with `nvcc`.
 - `UV_IMAGE`: the image that supplies uv.
+- `RUSTUP_VERSION` and `RUSTUP_SHA256`: the rustup installer for the build of `llm-lab-router`, and its checksum.
 - `PYTHON_VERSION`: the Python version, which uv installs.
 - `VLLM_COMMIT`: the vLLM commit on `main`. The build installs the wheel that vLLM publishes for that commit and `TORCH_BACKEND`.
 - `TORCH_BACKEND`: the PyTorch build. It must match the CUDA version of `CUDA_IMAGE`. The vLLM Dockerfile of each version names that CUDA version.

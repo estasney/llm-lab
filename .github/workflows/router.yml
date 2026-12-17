@@ -1,0 +1,27 @@
+name: Router
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+    paths: ['router/**', 'Makefile', '.github/workflows/router.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: router-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+        working-directory: router
+      - run: make check-router
