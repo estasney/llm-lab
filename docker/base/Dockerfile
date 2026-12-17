@@ -1,20 +1,10 @@
-ARG CUDA_IMAGE=nvidia/cuda:13.2.1-devel-ubuntu24.04@sha256:44a9504c6dfb50b1241464241b02a93871928f373de6f5a644cf5fe9f080aa63
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d
-ARG PYTHON_VERSION=3.12
-ARG VLLM_COMMIT=2ad233060010b2223834719d44f8420214159746
-ARG TORCH_BACKEND=cu132
-ARG UNSLOTH_VERSION=2026.12.1
-ARG TRL_VERSION=1.15.0
-ARG PEFT_VERSION=0.22.0
-ARG BITSANDBYTES_VERSION=0.50.2
-ARG TENSORBOARD_VERSION=2.21.0
-ARG JUPYTERLAB_VERSION=4.6.6
-ARG IPYKERNEL_VERSION=7.4.0
+ARG CUDA_IMAGE
+ARG UV_IMAGE
 
 FROM ${UV_IMAGE} AS uv
 
-# The two images share the layers of this stage, so both use the CUDA devel image that vLLM needs.
-FROM ${CUDA_IMAGE} AS base
+# The two images share the layers of this image, so both use the CUDA devel image that vLLM needs.
+FROM ${CUDA_IMAGE}
 ARG PYTHON_VERSION
 ARG JUPYTERLAB_VERSION
 
@@ -51,51 +41,3 @@ COPY --chmod=755 docker/base/entrypoint.sh /usr/local/bin/llm-lab-entrypoint
 WORKDIR /workspace
 ENTRYPOINT ["llm-lab-entrypoint"]
 CMD ["bash"]
-
-FROM base AS vllm
-ARG VLLM_COMMIT
-ARG TORCH_BACKEND
-ARG IPYKERNEL_VERSION
-
-# vLLM compiles GPU kernels at runtime with nvcc and g++.
-RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    g++ libc6-dev libnuma-dev numactl \
- && rm -rf /var/lib/apt/lists/*
-
-# The vLLM environment is about 20 GB.
-# vLLM publishes a wheel index for each commit on main. uv takes vllm from that index before PyPI.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv venv /opt/vllm \
- && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" \
-    --extra-index-url "https://wheels.vllm.ai/${VLLM_COMMIT}/${TORCH_BACKEND}" \
-    vllm "ipykernel==${IPYKERNEL_VERSION}"
-
-# FlashInfer installs the kernels of every architecture. The cache mount keeps a second copy of them out of the layer.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    /opt/vllm/bin/flashinfer download-kernels
-
-RUN /opt/vllm/bin/python -m ipykernel install --prefix /usr/local --name vllm --display-name vLLM \
-    --env VIRTUAL_ENV /opt/vllm
-
-ENV PATH=/opt/vllm/bin:$PATH
-
-FROM base AS unsloth
-ARG TORCH_BACKEND
-ARG UNSLOTH_VERSION
-ARG TRL_VERSION
-ARG PEFT_VERSION
-ARG BITSANDBYTES_VERSION
-ARG TENSORBOARD_VERSION
-ARG IPYKERNEL_VERSION
-
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv venv /opt/unsloth \
- && uv pip install --python /opt/unsloth --torch-backend "${TORCH_BACKEND}" \
-    "unsloth==${UNSLOTH_VERSION}" "unsloth_zoo==${UNSLOTH_VERSION}" "trl==${TRL_VERSION}" "peft==${PEFT_VERSION}" "bitsandbytes==${BITSANDBYTES_VERSION}" \
-    "tensorboard==${TENSORBOARD_VERSION}" "ipykernel==${IPYKERNEL_VERSION}"
-
-RUN /opt/unsloth/bin/python -m ipykernel install --prefix /usr/local --name unsloth --display-name Unsloth \
-    --env VIRTUAL_ENV /opt/unsloth
-
-ENV PATH=/opt/unsloth/bin:$PATH
