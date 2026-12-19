@@ -3,7 +3,6 @@ ARG UV_IMAGE
 
 FROM ${UV_IMAGE} AS uv
 
-# The two images share the layers of this image, so both use the CUDA devel image that vLLM needs.
 FROM ${CUDA_IMAGE}
 ARG PYTHON_VERSION
 
