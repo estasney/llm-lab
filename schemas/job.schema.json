@@ -138,6 +138,20 @@
       "default": null,
       "description": "Command that the instance runs one time after the command ends. LLM_LAB_JOB_EXIT_CODE holds the exit code of the command.",
       "title": "After Command"
+    },
+    "stop_seconds_after_finished": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Seconds after the command and the after_command end until the instance stops itself.",
+      "title": "Stop Seconds After Finished"
     }
   },
   "required": [

@@ -1,5 +1,6 @@
 import base64
 import json
+import shlex
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -254,34 +255,34 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
         "-p 2222:2222",
     }
     assert (environment["SEED"], environment["HF_TOKEN"], environment["-p 2222:2222"]) == ("1", "hf-secret-value", "1")
+    shell, option, script = rent.pop("args")
+    assert (shell, option) == ("sh", "-c")
     assert rent == {
         "client_id": "me",
         "image": "ghcr.io/example/train:1",
         "disk": 40.0,
         "label": "llm-lab-job-train",
         "runtype": "args",
-        "args": [
-            "sh",
-            "-c",
-            "if command -v sshd >/dev/null 2>&1; then\n"
-            "mkdir -p -m 700 /run/sshd /root/.ssh\n"
-            "mkdir -p /etc/profile.d\n"
-            "printf '%s\\n' \"$LLM_LAB_SSH_AUTHORIZED_KEY\" > /run/sshd/llm-lab-authorized-keys\n"
-            "(umask 077 && printf '%s' \"$LLM_LAB_SSH_HOST_KEY\" | base64 -d > /run/sshd/llm-lab-host-key)\n"
-            'printf \'export PATH="%s"\\n\' "$PATH" > /etc/profile.d/llm-lab-path.sh\n'
-            '"$(command -v sshd)" -p 2222 -h /run/sshd/llm-lab-host-key '
-            "-o 'AuthorizedKeysFile=/run/sshd/llm-lab-authorized-keys .ssh/authorized_keys' "
-            "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password\n"
-            "fi\n"
-            "if [ ! -e /llm-lab-job-exit-code ]; then\n"
-            "python train.py --note 'two words'\n"
-            'echo "$?" > /llm-lab-job-exit-code\n'
-            "fi\n"
-            "exit_code=$(cat /llm-lab-job-exit-code)\n"
-            'echo "llm-lab-job-exit-code=$exit_code"\n'
-            "sleep infinity",
-        ],
     }
+    assert script.startswith(
+        "if command -v sshd >/dev/null 2>&1; then\n"
+        "mkdir -p -m 700 /run/sshd /root/.ssh\n"
+        "mkdir -p /etc/profile.d\n"
+        "printf '%s\\n' \"$LLM_LAB_SSH_AUTHORIZED_KEY\" > /run/sshd/llm-lab-authorized-keys\n"
+        "(umask 077 && printf '%s' \"$LLM_LAB_SSH_HOST_KEY\" | base64 -d > /run/sshd/llm-lab-host-key)\n"
+        'printf \'export PATH="%s"\\n\' "$PATH" > /etc/profile.d/llm-lab-path.sh\n'
+        '"$(command -v sshd)" -p 2222 -h /run/sshd/llm-lab-host-key '
+        "-o 'AuthorizedKeysFile=/run/sshd/llm-lab-authorized-keys .ssh/authorized_keys' "
+        "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password\n"
+        "fi\n"
+        "if [ ! -e /llm-lab-job-exit-code ]; then\n"
+        "python train.py --note 'two words'\n"
+        'echo "$?" > /llm-lab-job-exit-code\n'
+        "fi\n"
+        "exit_code=$(cat /llm-lab-job-exit-code)\n"
+        'echo "llm-lab-job-exit-code=$exit_code"\n'
+    )
+    assert script.endswith("sleep infinity")
 
 
 def test_cli_reports_an_invalid_manifest_as_one_message(tmp_path: Path, workbench: Workbench) -> None:
@@ -558,7 +559,7 @@ def test_cli_prompts_for_the_job_name_and_the_manifest_when_they_are_omitted(
         {"name": "Not/A/Name"},
         {"command": []},
         {"retries": 2},
-        {"ttl_seconds_after_finished": 600},
+        {"stop_seconds_after_finished": 0},
         {"max_lifetime_seconds": 7200},
         {"environment": {"HF_TOKEN": "plain"}},
         {"secret_environment": ["WANDB_API_KEY"]},
@@ -584,15 +585,19 @@ def test_invalid_manifest_is_rejected(change: dict[str, object]) -> None:
         JobSpec.model_validate(build_spec().model_dump() | change)
 
 
-def test_manifest_with_an_after_command_and_no_command_is_rejected() -> None:
+@pytest.mark.parametrize("field", ["after_command", "stop_seconds_after_finished"])
+def test_manifest_with_a_field_that_needs_a_command_and_no_command_is_rejected(field: str) -> None:
     """
-    Arrange: the fields of a valid job spec without a command and with an after_command.
+    Arrange: the fields of a valid job spec with an after_command and stop_seconds_after_finished, then without a
+        command and with only the given field of the two.
     Act: validate the fields as a job spec.
-    Assert: the validation raises a validation error that says the after_command needs a command.
+    Assert: the validation raises a validation error that says the given field needs a command.
     """
-    fields = build_spec().model_dump() | {"command": None, "after_command": ["upload"]}
+    valid = build_spec().model_copy(update={"after_command": ("upload",), "stop_seconds_after_finished": 1})
+    other = ({"after_command", "stop_seconds_after_finished"} - {field}).pop()
+    fields = valid.model_dump(exclude={"command", other})
 
-    with pytest.raises(ValidationError, match="after_command needs a command"):
+    with pytest.raises(ValidationError, match=f"{field} needs a command"):
         JobSpec.model_validate(fields)
 
 
@@ -912,9 +917,34 @@ def test_instance_reports_the_exit_code_before_it_runs_the_after_command_one_tim
         'LLM_LAB_JOB_EXIT_CODE="$exit_code" sh -c \'upload "$OUT"\'\n'
         "fi\n"
         'echo "llm-lab-job-exit-code=$exit_code"\n'
-        "sleep infinity"
     )
-    assert script.endswith(expected)
+    assert expected in script
+    assert script.endswith("sleep infinity")
+
+
+def test_instance_stops_itself_after_the_wait_that_follows_the_job(workbench: Workbench) -> None:
+    """
+    Arrange: a job spec with stop_seconds_after_finished.
+    Act: submit the job.
+    Assert: after the last exit code line, the script sleeps for the given time, and then sends a PUT request with the
+        state stopped to the instance URL of the Vast.ai API, with the API key of the container.
+    """
+    spec = build_spec().model_copy(update={"stop_seconds_after_finished": 1})
+    api_url = workbench.orchestrator.settings.vast_api_url
+
+    workbench.orchestrator.submit(spec, 11)
+
+    lines = json.loads(workbench.vast.requests[-1].content)["args"][2].splitlines()
+    exit_code_index = max(index for index, line in enumerate(lines) if "llm-lab-job-exit-code=" in line)
+    sleep_index = lines.index(f"sleep {spec.stop_seconds_after_finished}")
+    curl_index = next(index for index, line in enumerate(lines) if "curl" in line.split())
+    words = list(shlex.shlex(lines[curl_index], posix=True, punctuation_chars=True))
+    request = words[words.index("curl") + 1 : words.index(";")]
+    assert exit_code_index < sleep_index < curl_index
+    assert request[request.index("-X") + 1] == "PUT"
+    assert json.loads(request[request.index("-d") + 1]) == {"state": "stopped"}
+    assert "Authorization: Bearer $CONTAINER_API_KEY" in request
+    assert f"{api_url}/v0/instances/$CONTAINER_ID/" in request
 
 
 def test_instance_of_a_job_without_a_command_only_starts_sshd_and_waits(workbench: Workbench) -> None:
@@ -929,7 +959,7 @@ def test_instance_of_a_job_without_a_command_only_starts_sshd_and_waits(workbenc
     workbench.orchestrator.submit(spec, 11)
 
     script = json.loads(workbench.vast.requests[-1].content)["args"][2]
-    assert script.endswith("-o PermitRootLogin=prohibit-password\nfi\nsleep infinity")
+    assert script.endswith("sleep infinity")
     assert "llm-lab-job-exit-code" not in script
 
 

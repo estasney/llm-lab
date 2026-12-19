@@ -41,6 +41,7 @@ struct State {
     slots: Vec<Slot>,
     last_generation: u64,
     stopping: bool,
+    failure: Option<String>,
 }
 
 struct Slot {
@@ -48,12 +49,10 @@ struct Slot {
     phase: Phase,
 }
 
-/// Each load of a model has a generation of its own, so a lease or a failure of an earlier load is not taken for
-/// one of the current load.
+/// Each load of a model has a generation of its own, so a lease of an earlier load is not taken for one of the
+/// current load.
 enum Phase {
-    Unloaded {
-        failure: Option<Failure>,
-    },
+    Unloaded,
     Loading {
         generation: u64,
     },
@@ -76,17 +75,9 @@ struct Requests {
     last_progress: Instant,
 }
 
-#[derive(Debug, Clone)]
-pub struct Failure {
-    generation: u64,
-    pub exit_code: Option<i32>,
-    pub message: String,
-}
-
 #[derive(Debug)]
 pub enum AcquireError {
     NotLoaded,
-    LoadFailed(Failure),
     Stopping,
 }
 
@@ -97,7 +88,7 @@ pub struct ModelReport<'a> {
 }
 
 pub enum ModelState {
-    Unloaded { failure: Option<Failure> },
+    Unloaded,
     Loading,
     Loaded,
     Unloading,
@@ -153,7 +144,6 @@ impl Drop for Waiter<'_> {
 impl Waiter<'_> {
     async fn lease(self, autoload: bool) -> Result<Lease, AcquireError> {
         let registry = self.registry;
-        let mut awaited_generation = None;
         loop {
             // A `Notified` that exists before the check gets each later signal.
             let changed = registry.changes.notified();
@@ -181,19 +171,12 @@ impl Waiter<'_> {
                             socket: registry.socket(*generation),
                         });
                     }
-                    Phase::Loading { generation } => awaited_generation = Some(*generation),
-                    Phase::Unloading { .. } => {}
-                    Phase::Unloaded { failure } => {
-                        if let Some(failure) = failure
-                            && awaited_generation == Some(failure.generation)
-                        {
-                            return Err(AcquireError::LoadFailed(failure.clone()));
-                        }
+                    Phase::Loading { .. } | Phase::Unloading { .. } => {}
+                    Phase::Unloaded => {
                         if !autoload {
                             return Err(AcquireError::NotLoaded);
                         }
-                        awaited_generation =
-                            registry.start_load_or_free_a_place(&mut state, self.model);
+                        registry.start_load_or_free_a_place(&mut state, self.model);
                     }
                 }
             }
@@ -203,9 +186,7 @@ impl Waiter<'_> {
 }
 
 enum Ending {
-    Exited(std::io::Result<ExitStatus>),
-    LoadTimeout,
-    Stalled,
+    Failed(String),
     UnloadRequested,
 }
 
@@ -216,7 +197,7 @@ impl Registry {
             .iter()
             .map(|_| Slot {
                 waiting: 0,
-                phase: Phase::Unloaded { failure: None },
+                phase: Phase::Unloaded,
             })
             .collect();
         Arc::new(Self {
@@ -231,6 +212,7 @@ impl Registry {
                 slots,
                 last_generation: 0,
                 stopping: false,
+                failure: None,
             }),
             changes: Notify::new(),
         })
@@ -251,9 +233,7 @@ impl Registry {
             .map(|(model, slot)| ModelReport {
                 model,
                 state: match &slot.phase {
-                    Phase::Unloaded { failure } => ModelState::Unloaded {
-                        failure: failure.clone(),
-                    },
+                    Phase::Unloaded => ModelState::Unloaded,
                     Phase::Loading { .. } => ModelState::Loading,
                     Phase::Loaded { .. } => ModelState::Loaded,
                     Phase::Unloading { .. } => ModelState::Unloading,
@@ -266,7 +246,7 @@ impl Registry {
             .collect()
     }
 
-    /// Waits until the model is loaded. The call fails when the load that it waited for fails.
+    /// Waits until the model is loaded.
     pub async fn acquire(
         self: &Arc<Self>,
         model: ModelId,
@@ -280,7 +260,6 @@ impl Registry {
         waiter.lease(autoload).await
     }
 
-    /// `report` shows a load that failed.
     pub fn start_load(self: &Arc<Self>, model: ModelId) {
         let registry = Arc::clone(self);
         tokio::spawn(async move { registry.acquire(model, true).await });
@@ -322,7 +301,7 @@ impl Registry {
                     Some(generation)
                 }
                 Phase::Unloading { generation, .. } => Some(generation),
-                Phase::Unloaded { .. } => None,
+                Phase::Unloaded => None,
             }
         };
         self.changes.notify_waiters();
@@ -347,6 +326,16 @@ impl Registry {
         .await;
     }
 
+    pub async fn backend_failure(&self) -> String {
+        loop {
+            let changed = self.changes.notified();
+            if let Some(failure) = &self.state.lock().unwrap().failure {
+                return failure.clone();
+            }
+            changed.await;
+        }
+    }
+
     async fn wait_until(&self, reached: impl Fn(&State) -> bool) {
         loop {
             // A `Notified` that exists before the check gets each later signal.
@@ -358,12 +347,8 @@ impl Registry {
         }
     }
 
-    /// Returns the generation of the load that it started. It unloads one backend at a time.
-    fn start_load_or_free_a_place(
-        self: &Arc<Self>,
-        state: &mut State,
-        model: ModelId,
-    ) -> Option<u64> {
+    /// It unloads one backend at a time.
+    fn start_load_or_free_a_place(self: &Arc<Self>, state: &mut State, model: ModelId) {
         let occupied = state
             .slots
             .iter()
@@ -375,14 +360,14 @@ impl Registry {
             state.slots[model.0].phase = Phase::Loading { generation };
             tokio::spawn(Arc::clone(self).supervise(model, generation));
             self.changes.notify_waiters();
-            return Some(generation);
+            return;
         }
         let a_place_becomes_free = state
             .slots
             .iter()
             .any(|slot| matches!(slot.phase, Phase::Unloading { .. }));
         if a_place_becomes_free {
-            return None;
+            return;
         }
         let idle = state
             .slots
@@ -393,7 +378,7 @@ impl Registry {
                     requests: requests @ Requests { in_flight: 0, .. },
                     last_used,
                 } if slot.waiting == 0 => Some((last_used, generation, requests, slot)),
-                Phase::Unloaded { .. }
+                Phase::Unloaded
                 | Phase::Loading { .. }
                 | Phase::Loaded { .. }
                 | Phase::Unloading { .. } => None,
@@ -406,7 +391,6 @@ impl Registry {
             };
             self.changes.notify_waiters();
         }
-        None
     }
 
     /// Each load has a socket of its own, so a load does not find the file of an earlier load.
@@ -428,41 +412,25 @@ impl Registry {
                 self.end_process_group(model, group, &mut child).await;
                 match ending {
                     Ending::UnloadRequested => None,
-                    Ending::LoadTimeout => Some((
-                        None,
-                        format!(
-                            "the backend was not ready after {} seconds",
-                            self.load_timeout.as_secs()
-                        ),
-                    )),
-                    Ending::Stalled => Some((
-                        None,
-                        format!(
-                            "the backend had requests and sent no answer data for {} seconds",
-                            self.stall_timeout.as_secs()
-                        ),
-                    )),
-                    Ending::Exited(Ok(status)) => {
-                        Some((status.code(), format!("the backend ended: {status}")))
-                    }
-                    Ending::Exited(Err(error)) => {
-                        Some((None, format!("the wait for the backend failed: {error}")))
-                    }
+                    Ending::Failed(message) => Some(message),
                 }
             }
-            Err(error) => Some((None, format!("the backend did not start: {error}"))),
+            Err(error) => Some(format!("the backend did not start: {error}")),
         };
         match &failure {
-            Some((_, message)) => eprintln!("llm-lab-router: {}: failed: {message}", model.name),
+            Some(message) => eprintln!("llm-lab-router: {}: failed: {message}", model.name),
             None => eprintln!("llm-lab-router: {}: unloaded", model.name),
         }
-        self.state.lock().unwrap().slots[id.0].phase = Phase::Unloaded {
-            failure: failure.map(|(exit_code, message)| Failure {
-                generation,
-                exit_code,
-                message,
-            }),
-        };
+        {
+            let mut state = self.state.lock().unwrap();
+            state.slots[id.0].phase = Phase::Unloaded;
+            if let Some(message) = failure
+                && !state.stopping
+            {
+                state.stopping = true;
+                state.failure = Some(format!("the backend of `{}` failed: {message}", model.name));
+            }
+        }
         self.changes.notify_waiters();
     }
 
@@ -475,8 +443,11 @@ impl Registry {
     ) -> Ending {
         let health = hyperlocal::Uri::new(socket, "/health").into();
         let ending_before_ready = tokio::select! {
-            status = child.wait() => Some(Ending::Exited(status)),
-            () = tokio::time::sleep(self.load_timeout) => Some(Ending::LoadTimeout),
+            status = child.wait() => Some(Ending::Failed(describe_exit(status))),
+            () = tokio::time::sleep(self.load_timeout) => Some(Ending::Failed(format!(
+                "the backend was not ready after {} seconds",
+                self.load_timeout.as_secs()
+            ))),
             () = self.await_unload_request(id, generation) => Some(Ending::UnloadRequested),
             () = self.await_health(health) => None,
         };
@@ -501,8 +472,11 @@ impl Registry {
         }
         self.changes.notify_waiters();
         tokio::select! {
-            status = child.wait() => Ending::Exited(status),
-            () = self.await_stall(id, generation) => Ending::Stalled,
+            status = child.wait() => Ending::Failed(describe_exit(status)),
+            () = self.await_stall(id, generation) => Ending::Failed(format!(
+                "the backend had requests and sent no answer data for {} seconds",
+                self.stall_timeout.as_secs()
+            )),
             () = self.await_unload_request(id, generation) => Ending::UnloadRequested,
         }
     }
@@ -590,6 +564,13 @@ fn spawn(model: &Model, socket: &Path) -> std::io::Result<(Child, Pid)> {
     Ok((child, group))
 }
 
+fn describe_exit(status: std::io::Result<ExitStatus>) -> String {
+    match status {
+        Ok(status) => format!("the backend ended: {status}"),
+        Err(error) => format!("the wait for the backend failed: {error}"),
+    }
+}
+
 fn signal_group(model: &Model, group: Pid, signal: Signal) {
     match killpg(group, signal) {
         // ESRCH: the group has no process.
@@ -614,7 +595,7 @@ impl Phase {
                 generation: current,
                 requests,
             } if *current == generation => Some(requests),
-            Self::Unloaded { .. }
+            Self::Unloaded
             | Self::Loading { .. }
             | Self::Loaded { .. }
             | Self::Unloading { .. } => None,
@@ -624,7 +605,7 @@ impl Phase {
     /// The generation of the load whose backend holds a place.
     fn generation(&self) -> Option<u64> {
         match self {
-            Self::Unloaded { .. } => None,
+            Self::Unloaded => None,
             Self::Loading { generation }
             | Self::Loaded { generation, .. }
             | Self::Unloading { generation, .. } => Some(*generation),

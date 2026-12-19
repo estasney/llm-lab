@@ -1,7 +1,6 @@
 FROM base
 ARG VLLM_COMMIT
 ARG TORCH_BACKEND
-ARG IPYKERNEL_VERSION
 
 # vLLM compiles GPU kernels at runtime with nvcc and g++.
 RUN apt-get update \
@@ -15,20 +14,17 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/vllm \
  && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" \
     --extra-index-url "https://wheels.vllm.ai/${VLLM_COMMIT}/${TORCH_BACKEND}" \
-    vllm "ipykernel==${IPYKERNEL_VERSION}"
+    vllm
 
 # FlashInfer installs the kernels of every architecture. The cache mount keeps a second copy of them out of the layer.
 RUN --mount=type=cache,target=/root/.cache/uv \
     /opt/vllm/bin/flashinfer download-kernels
 
-RUN /opt/vllm/bin/python -m ipykernel install --prefix /usr/local --name vllm --display-name vLLM \
-    --env VIRTUAL_ENV /opt/vllm
-
 ENV PATH=/opt/vllm/bin:$PATH
 
 COPY --from=router /llm-lab-router /usr/local/bin/llm-lab-router
-COPY --chmod=755 docker/vllm/entrypoint.sh /usr/local/bin/llm-lab-vllm-entrypoint
+COPY --chmod=755 docker/vllm/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # A new ENTRYPOINT removes the CMD of the base image.
-ENTRYPOINT ["llm-lab-vllm-entrypoint"]
+ENTRYPOINT ["entrypoint.sh"]
 CMD ["bash"]

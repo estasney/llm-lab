@@ -1,5 +1,6 @@
-# The build runs on the base image, so the binary links to the C library of the image that runs it.
-FROM base AS build
+ARG CUDA_IMAGE
+
+FROM ${CUDA_IMAGE} AS build
 ARG RUSTUP_VERSION
 ARG RUSTUP_SHA256
 

@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::Duration;
 
 use clap::Parser;
-use serde::Deserialize;
 
 /// Gives many vLLM models one address.
 ///
@@ -13,12 +12,22 @@ use serde::Deserialize;
 #[derive(Parser)]
 #[command(version)]
 pub struct Arguments {
-    /// JSON file that defines the backends.
-    ///
-    /// `models` maps each model name to `model` (repository or path, default: the name), `args` and
-    /// `load_on_startup`. `args` holds arguments for each backend. `command` holds the backend program (default:
-    /// ["vllm", "serve"]).
-    backends: PathBuf,
+    #[arg(long = "model", value_name = "NAME=SOURCE", required = true)]
+    models: Vec<ModelSource>,
+
+    #[arg(long, value_name = "NAME=ARGUMENTS")]
+    vllm_args: Vec<ModelArguments>,
+
+    #[arg(long, value_name = "NAME")]
+    load_on_startup: Vec<String>,
+
+    #[arg(
+        long,
+        env = "LLM_LAB_ROUTER_BACKEND_COMMAND",
+        value_name = "COMMAND",
+        default_value = "vllm serve"
+    )]
+    backend_command: BackendCommand,
 
     /// Address of the router
     #[arg(long, env = "LLM_LAB_ROUTER_LISTEN", default_value = "127.0.0.1:8000")]
@@ -86,35 +95,61 @@ pub struct Model {
     pub load_on_startup: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Backends {
-    command: CommandPrefix,
-    args: Vec<String>,
-    models: BTreeMap<String, ModelPreset>,
+#[derive(Clone)]
+struct ModelSource {
+    name: String,
+    source: String,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct ModelPreset {
-    model: Option<String>,
-    args: Vec<String>,
-    load_on_startup: bool,
+impl FromStr for ModelSource {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.split_once('=') {
+            Some((name, source)) if !name.is_empty() && !source.is_empty() => Ok(Self {
+                name: name.to_owned(),
+                source: source.to_owned(),
+            }),
+            Some(_) | None => Err("the value must have the form NAME=SOURCE".to_owned()),
+        }
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(try_from = "Vec<String>")]
-struct CommandPrefix {
+#[derive(Clone)]
+struct ModelArguments {
+    name: String,
+    arguments: Vec<String>,
+}
+
+impl FromStr for ModelArguments {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.split_once('=') {
+            Some((name, arguments)) if !name.is_empty() => Ok(Self {
+                name: name.to_owned(),
+                arguments: shell_words::split(arguments)
+                    .map_err(|error| format!("cannot split the arguments: {error}"))?,
+            }),
+            Some(_) | None => Err("the value must have the form NAME=ARGUMENTS".to_owned()),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BackendCommand {
     program: String,
     arguments: Vec<String>,
 }
 
-impl TryFrom<Vec<String>> for CommandPrefix {
-    type Error = &'static str;
+impl FromStr for BackendCommand {
+    type Err = String;
 
-    fn try_from(command: Vec<String>) -> Result<Self, Self::Error> {
-        let mut words = command.into_iter();
-        let program = words.next().ok_or("`command` is empty")?;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut words = shell_words::split(text)
+            .map_err(|error| format!("cannot split the command: {error}"))?
+            .into_iter();
+        let program = words.next().ok_or("the command is empty")?;
         Ok(Self {
             program,
             arguments: words.collect(),
@@ -122,62 +157,59 @@ impl TryFrom<Vec<String>> for CommandPrefix {
     }
 }
 
-impl Default for Backends {
-    fn default() -> Self {
-        Self {
-            command: CommandPrefix {
-                program: "vllm".to_owned(),
-                arguments: vec!["serve".to_owned()],
-            },
-            args: Vec::new(),
-            models: BTreeMap::new(),
-        }
-    }
-}
-
 impl Config {
     pub fn read(arguments: Arguments) -> Result<Self, String> {
-        let path = arguments.backends.display();
-        let text = std::fs::read_to_string(&arguments.backends)
-            .map_err(|error| format!("cannot read {path}: {error}"))?;
-        let backends: Backends =
-            serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
-        if backends.models.is_empty() {
-            return Err(format!("{path}: `models` holds no model"));
+        let mut names = HashSet::new();
+        for model in &arguments.models {
+            if !names.insert(model.name.as_str()) {
+                return Err(format!("more than one model has the name `{}`", model.name));
+            }
         }
-        let startup_count = backends
-            .models
-            .values()
-            .filter(|preset| preset.load_on_startup)
-            .count();
-        if startup_count > arguments.models_max.get() {
+        let mut arguments_of_models = HashMap::new();
+        for ModelArguments { name, arguments } in arguments.vllm_args {
+            if !names.contains(name.as_str()) {
+                return Err(format!("the arguments name the unknown model `{name}`"));
+            }
+            if arguments_of_models.contains_key(&name) {
+                return Err(format!(
+                    "the model `{name}` has more than one list of arguments"
+                ));
+            }
+            arguments_of_models.insert(name, arguments);
+        }
+        if let Some(name) = arguments
+            .load_on_startup
+            .iter()
+            .find(|name| !names.contains(name.as_str()))
+        {
             return Err(format!(
-                "{startup_count} models have `load_on_startup`, but the largest number of loaded models is {}",
+                "the startup models include the unknown model `{name}`"
+            ));
+        }
+        let startup_names: HashSet<String> = arguments.load_on_startup.into_iter().collect();
+        if startup_names.len() > arguments.models_max.get() {
+            return Err(format!(
+                "{} models load on startup, but the largest number of loaded models is {}",
+                startup_names.len(),
                 arguments.models_max
             ));
         }
-        let models = backends
+        let backend_command = arguments.backend_command;
+        let models = arguments
             .models
             .into_iter()
-            .map(|(name, preset)| {
-                let source = preset.model.as_ref().unwrap_or(&name);
-                let arguments = backends
-                    .command
+            .map(|ModelSource { name, source }| {
+                let arguments = backend_command
                     .arguments
                     .iter()
                     .cloned()
-                    .chain([
-                        source.clone(),
-                        "--served-model-name".to_owned(),
-                        name.clone(),
-                    ])
-                    .chain(backends.args.iter().cloned())
-                    .chain(preset.args)
+                    .chain([source, "--served-model-name".to_owned(), name.clone()])
+                    .chain(arguments_of_models.remove(&name).unwrap_or_default())
                     .collect();
                 Model {
-                    program: backends.command.program.clone(),
+                    program: backend_command.program.clone(),
                     arguments,
-                    load_on_startup: preset.load_on_startup,
+                    load_on_startup: startup_names.contains(&name),
                     name,
                 }
             })
