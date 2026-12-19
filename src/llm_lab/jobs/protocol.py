@@ -78,10 +78,10 @@ class JobSpec(BaseModel):
         description="Command that the instance runs one time after the command ends. LLM_LAB_JOB_EXIT_CODE holds "
         "the exit code of the command.",
     )
-    ttl_seconds_after_finished: PositiveInt | None = Field(
+    stop_seconds_after_finished: PositiveInt | None = Field(
         default=None,
         description="Time in seconds that the instance stays after the command and the after_command end. Then the "
-        "instance destroys itself. Without it, the instance stays until it is destroyed.",
+        "instance stops itself. Without it, the instance stays up until it is destroyed.",
     )
 
     @model_validator(mode="after")
@@ -99,9 +99,9 @@ class JobSpec(BaseModel):
 
     @model_validator(mode="after")
     def reject_ttl_without_command(self) -> Self:
-        if self.ttl_seconds_after_finished is not None and self.command is None:
+        if self.stop_seconds_after_finished is not None and self.command is None:
             raise ValueError(
-                "ttl_seconds_after_finished needs a command, because its time starts after the command ends"
+                "stop_seconds_after_finished needs a command, because its time starts after the command ends"
             )
         return self
 

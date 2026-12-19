@@ -156,25 +156,27 @@ def build_job_script(spec: JobSpec) -> list[str]:
 def build_instance_request(
     spec: JobSpec, secrets: Mapping[str, SecretStr], access: InstanceAccess, settings: Settings
 ) -> dict[str, object]:
-    match spec.ttl_seconds_after_finished:
+    match spec.stop_seconds_after_finished:
         case None:
-            self_destroy = ["echo 'llm-lab: the instance stays up until llm-lab jobs destroy runs.'"]
+            self_stop = ["echo 'llm-lab: the instance stays up until llm-lab jobs destroy runs.'"]
         case int() as seconds:
-            self_destroy = [
+            self_stop = [
                 f'echo "llm-lab: the job ended with exit code $exit_code. '
-                f'The instance destroys itself in {seconds} seconds."',
+                f'The instance stops itself in {seconds} seconds."',
                 f"sleep {seconds}",
-                'echo "llm-lab: the instance $CONTAINER_ID sends a destroy request to the Vast.ai API."',
-                'if curl -fsS -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
+                'echo "llm-lab: the instance $CONTAINER_ID sends a stop request to the Vast.ai API."',
+                'if curl -fsS -X PUT -H "Authorization: Bearer $CONTAINER_API_KEY" '
+                "-H 'Content-Type: application/json' -d '{\"state\": \"stopped\"}' "
                 f'"{settings.vast_api_url}/v0/instances/$CONTAINER_ID/"; then',
-                "echo 'llm-lab: Vast.ai accepted the destroy request. The instance stops soon.'",
+                "echo 'llm-lab: Vast.ai accepted the stop request. The instance stops soon. "
+                "Its disk costs money until llm-lab jobs destroy runs.'",
                 "else",
-                'echo "llm-lab: the destroy request failed with curl exit code $?. '
+                'echo "llm-lab: the stop request failed with curl exit code $?. '
                 'The instance stays up until llm-lab jobs destroy runs."',
                 "fi",
             ]
         case _:
-            assert_never(spec.ttl_seconds_after_finished)
+            assert_never(spec.stop_seconds_after_finished)
     # Vast.ai overwrites /root/.ssh/authorized_keys after the container starts.
     script = "\n".join(
         [
@@ -189,7 +191,7 @@ def build_instance_request(
             "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password",
             "fi",
             *build_job_script(spec),
-            *self_destroy,
+            *self_stop,
             # The container stays up after the job, so that it does not exit and restart.
             "sleep infinity",
         ]

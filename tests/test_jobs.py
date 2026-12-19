@@ -559,7 +559,7 @@ def test_cli_prompts_for_the_job_name_and_the_manifest_when_they_are_omitted(
         {"name": "Not/A/Name"},
         {"command": []},
         {"retries": 2},
-        {"ttl_seconds_after_finished": 0},
+        {"stop_seconds_after_finished": 0},
         {"max_lifetime_seconds": 7200},
         {"environment": {"HF_TOKEN": "plain"}},
         {"secret_environment": ["WANDB_API_KEY"]},
@@ -599,13 +599,13 @@ def test_manifest_with_an_after_command_and_no_command_is_rejected() -> None:
 
 def test_manifest_with_a_ttl_and_no_command_is_rejected() -> None:
     """
-    Arrange: the fields of a valid job spec without a command and with ttl_seconds_after_finished.
+    Arrange: the fields of a valid job spec without a command and with stop_seconds_after_finished.
     Act: validate the fields as a job spec.
-    Assert: the validation raises a validation error that says ttl_seconds_after_finished needs a command.
+    Assert: the validation raises a validation error that says stop_seconds_after_finished needs a command.
     """
-    fields = build_spec().model_dump() | {"command": None, "ttl_seconds_after_finished": 600}
+    fields = build_spec().model_dump() | {"command": None, "stop_seconds_after_finished": 600}
 
-    with pytest.raises(ValidationError, match="ttl_seconds_after_finished needs a command"):
+    with pytest.raises(ValidationError, match="stop_seconds_after_finished needs a command"):
         JobSpec.model_validate(fields)
 
 
@@ -931,28 +931,30 @@ def test_instance_reports_the_exit_code_before_it_runs_the_after_command_one_tim
     assert script.endswith(expected)
 
 
-def test_instance_destroys_itself_after_the_ttl_that_follows_the_job(workbench: Workbench) -> None:
+def test_instance_stops_itself_after_the_wait_that_follows_the_job(workbench: Workbench) -> None:
     """
-    Arrange: a job spec with ttl_seconds_after_finished.
+    Arrange: a job spec with stop_seconds_after_finished.
     Act: submit the job.
-    Assert: after the exit code line, the script waits for the ttl, destroys its own instance through the Vast.ai API
+    Assert: after the exit code line, the script waits for the given time, stops its own instance through the Vast.ai API
         with the credentials of the container, and then keeps the container up.
     """
-    spec = build_spec().model_copy(update={"ttl_seconds_after_finished": 600})
+    spec = build_spec().model_copy(update={"stop_seconds_after_finished": 600})
 
     workbench.orchestrator.submit(spec, 11)
 
     script = json.loads(workbench.vast.requests[-1].content)["args"][2]
     expected = (
         'echo "llm-lab-job-exit-code=$exit_code"\n'
-        'echo "llm-lab: the job ended with exit code $exit_code. The instance destroys itself in 600 seconds."\n'
+        'echo "llm-lab: the job ended with exit code $exit_code. The instance stops itself in 600 seconds."\n'
         "sleep 600\n"
-        'echo "llm-lab: the instance $CONTAINER_ID sends a destroy request to the Vast.ai API."\n'
-        'if curl -fsS -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
+        'echo "llm-lab: the instance $CONTAINER_ID sends a stop request to the Vast.ai API."\n'
+        'if curl -fsS -X PUT -H "Authorization: Bearer $CONTAINER_API_KEY" '
+        "-H 'Content-Type: application/json' -d '{\"state\": \"stopped\"}' "
         '"https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"; then\n'
-        "echo 'llm-lab: Vast.ai accepted the destroy request. The instance stops soon.'\n"
+        "echo 'llm-lab: Vast.ai accepted the stop request. The instance stops soon. "
+        "Its disk costs money until llm-lab jobs destroy runs.'\n"
         "else\n"
-        'echo "llm-lab: the destroy request failed with curl exit code $?. '
+        'echo "llm-lab: the stop request failed with curl exit code $?. '
         'The instance stays up until llm-lab jobs destroy runs."\n'
         "fi\n"
         "sleep infinity"
