@@ -64,6 +64,7 @@ async fn run() -> Result<(), String> {
         }
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = terminate.recv() => Ok(()),
+        failure = registry.backend_failure() => Err(failure),
     };
     registry.stop_all().await;
     served

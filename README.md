@@ -158,17 +158,14 @@ A remote vLLM server is a job whose command is `vllm serve`. vLLM listens only o
 
 One `vllm serve` process serves one model. `llm-lab-router` is an HTTP proxy in the `llm-lab-vllm` image that gives many models one address. It starts one `vllm serve` process for each loaded model and sends each request to the process of its model. Its commands follow the router mode of llama.cpp.
 
-`llm-lab-router --help` describes the options, their environment variables and the backend definition.
+`llm-lab-router --help` describes the options and their environment variables.
 
-To start the router beside the command of a job, set `LLM_LAB_ROUTER_BACKENDS` in the `environment` of the manifest:
+To start the router, give one `--model` option for each model. `--vllm-args` holds the vLLM arguments of one model:
 
-```yaml
-environment:
-  LLM_LAB_ROUTER_MODELS_MAX: "2"
-  LLM_LAB_ROUTER_BACKENDS: >-
-    {"models": {
-       "small": {"model": "<repository>", "args": ["--gpu-memory-utilization", "0.3"]},
-       "large": {"model": "<repository>", "args": ["--gpu-memory-utilization", "0.55"]}}}
+```sh
+llm-lab-router --models-max 2 \
+  --model small=<repository> --vllm-args small='--gpu-memory-utilization 0.3' \
+  --model large=<repository> --vllm-args large='--gpu-memory-utilization 0.55'
 ```
 
 Each vLLM process reserves the share of the GPU memory that `--gpu-memory-utilization` gives, so set the shares of the loaded models to fit.

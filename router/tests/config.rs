@@ -1,13 +1,10 @@
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn refusal_of(test_name: &str, set_options: impl FnOnce(&mut Command), backends: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{test_name}.json"));
-    std::fs::write(&path, backends).unwrap();
+fn refusal_of(options: &[&str], set_environment: impl FnOnce(&mut Command)) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_llm-lab-router"));
-    command.arg(&path).stderr(Stdio::piped());
-    set_options(&mut command);
+    command.args(options).stderr(Stdio::piped());
+    set_environment(&mut command);
     let mut router = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while router.try_wait().unwrap().is_none() {
@@ -23,59 +20,118 @@ fn refusal_of(test_name: &str, set_options: impl FnOnce(&mut Command), backends:
 }
 
 #[test]
-fn router_refuses_a_backend_file_without_models() {
-    let refusal = refusal_of("without_models", |_| {}, "{}");
+fn router_refuses_a_command_line_without_models() {
+    let refusal = refusal_of(&[], |_| {});
 
-    assert!(refusal.contains("`models` holds no model"), "{refusal}");
+    assert!(refusal.contains("--model <NAME=SOURCE>"), "{refusal}");
+}
+
+#[test]
+fn router_refuses_a_model_without_a_source() {
+    let refusal = refusal_of(&["--model", "a"], |_| {});
+
+    assert!(
+        refusal.contains("the value must have the form NAME=SOURCE"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn router_refuses_two_models_with_one_name() {
+    let refusal = refusal_of(&["--model", "a=x", "--model", "a=y"], |_| {});
+
+    assert!(
+        refusal.contains("more than one `--model` has the name `a`"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn router_refuses_vllm_arguments_for_an_unknown_model() {
+    let refusal = refusal_of(&["--model", "a=x", "--vllm-args", "b=--dtype auto"], |_| {});
+
+    assert!(
+        refusal.contains("`--vllm-args` names the unknown model `b`"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn router_refuses_two_vllm_argument_strings_for_one_model() {
+    let refusal = refusal_of(
+        &[
+            "--model",
+            "a=x",
+            "--vllm-args",
+            "a=--dtype auto",
+            "--vllm-args",
+            "a=--seed 1",
+        ],
+        |_| {},
+    );
+
+    assert!(
+        refusal.contains("more than one `--vllm-args` names the model `a`"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn router_refuses_vllm_arguments_that_do_not_split() {
+    let refusal = refusal_of(
+        &["--model", "a=x", "--vllm-args", "a=--chat-template 'open"],
+        |_| {},
+    );
+
+    assert!(refusal.contains("cannot split the arguments"), "{refusal}");
+}
+
+#[test]
+fn router_refuses_a_startup_load_of_an_unknown_model() {
+    let refusal = refusal_of(&["--model", "a=x", "--load-on-startup", "b"], |_| {});
+
+    assert!(
+        refusal.contains("`--load-on-startup` names the unknown model `b`"),
+        "{refusal}"
+    );
 }
 
 #[test]
 fn router_refuses_more_startup_models_than_the_largest_number_of_loaded_models() {
     let refusal = refusal_of(
-        "startup_models",
+        &[
+            "--model",
+            "a=x",
+            "--model",
+            "b=y",
+            "--load-on-startup",
+            "a",
+            "--load-on-startup",
+            "b",
+        ],
         |_| {},
-        r#"{"models": {"a": {"load_on_startup": true}, "b": {"load_on_startup": true}}}"#,
     );
 
     assert!(
         refusal.contains(
-            "2 models have `load_on_startup`, but the largest number of loaded models is 1"
+            "2 models have `--load-on-startup`, but the largest number of loaded models is 1"
         ),
         "{refusal}"
     );
 }
 
 #[test]
-fn router_refuses_an_empty_command() {
-    let refusal = refusal_of(
-        "empty_command",
-        |_| {},
-        r#"{"command": [], "models": {"a": {}}}"#,
-    );
+fn router_refuses_an_empty_backend_command() {
+    let refusal = refusal_of(&["--model", "a=x", "--backend-command", ""], |_| {});
 
-    assert!(refusal.contains("`command` is empty"), "{refusal}");
-}
-
-#[test]
-fn router_refuses_an_unknown_key_in_the_backend_file() {
-    let refusal = refusal_of(
-        "unknown_key",
-        |_| {},
-        r#"{"models": {"a": {}}, "model_max": 2}"#,
-    );
-
-    assert!(refusal.contains("unknown field `model_max`"), "{refusal}");
+    assert!(refusal.contains("the command is empty"), "{refusal}");
 }
 
 #[test]
 fn router_reads_an_option_from_its_environment_variable() {
-    let refusal = refusal_of(
-        "environment_option",
-        |router| {
-            router.env("LLM_LAB_ROUTER_MODELS_MAX", "0");
-        },
-        r#"{"models": {"a": {}}}"#,
-    );
+    let refusal = refusal_of(&["--model", "a=x"], |router| {
+        router.env("LLM_LAB_ROUTER_MODELS_MAX", "0");
+    });
 
     assert!(refusal.contains("--models-max"), "{refusal}");
 }

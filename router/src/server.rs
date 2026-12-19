@@ -78,11 +78,6 @@ impl ApiError {
                 kind: "invalid_request_error",
                 message: format!("the model `{model}` is not loaded, and autoload is off"),
             },
-            AcquireError::LoadFailed(failure) => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                kind: "server_error",
-                message: format!("the model `{model}` did not load: {}", failure.message),
-            },
             AcquireError::Stopping => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 kind: "unavailable_error",
@@ -106,15 +101,6 @@ struct StatusEntry {
     args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     socket: Option<PathBuf>,
-    #[serde(flatten)]
-    failure: Option<FailureEntry>,
-}
-
-#[derive(Serialize)]
-struct FailureEntry {
-    failed: bool,
-    exit_code: Option<i32>,
-    message: String,
 }
 
 async fn list_models(State(app): State<App>) -> Json<Value> {
@@ -123,11 +109,11 @@ async fn list_models(State(app): State<App>) -> Json<Value> {
         .report()
         .into_iter()
         .map(|report| {
-            let (value, failure) = match report.state {
-                ModelState::Unloaded { failure } => ("unloaded", failure),
-                ModelState::Loading => ("loading", None),
-                ModelState::Loaded => ("loaded", None),
-                ModelState::Unloading => ("unloading", None),
+            let value = match report.state {
+                ModelState::Unloaded => "unloaded",
+                ModelState::Loading => "loading",
+                ModelState::Loaded => "loaded",
+                ModelState::Unloading => "unloading",
             };
             ModelEntry {
                 id: report.model.name.clone(),
@@ -140,11 +126,6 @@ async fn list_models(State(app): State<App>) -> Json<Value> {
                         .cloned()
                         .collect(),
                     socket: report.socket,
-                    failure: failure.map(|failure| FailureEntry {
-                        failed: true,
-                        exit_code: failure.exit_code,
-                        message: failure.message,
-                    }),
                 },
             }
         })
