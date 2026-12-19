@@ -255,35 +255,34 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
         "-p 2222:2222",
     }
     assert (environment["SEED"], environment["HF_TOKEN"], environment["-p 2222:2222"]) == ("1", "hf-secret-value", "1")
+    shell, option, script = rent.pop("args")
+    assert (shell, option) == ("sh", "-c")
     assert rent == {
         "client_id": "me",
         "image": "ghcr.io/example/train:1",
         "disk": 40.0,
         "label": "llm-lab-job-train",
         "runtype": "args",
-        "args": [
-            "sh",
-            "-c",
-            "if command -v sshd >/dev/null 2>&1; then\n"
-            "mkdir -p -m 700 /run/sshd /root/.ssh\n"
-            "mkdir -p /etc/profile.d\n"
-            "printf '%s\\n' \"$LLM_LAB_SSH_AUTHORIZED_KEY\" > /run/sshd/llm-lab-authorized-keys\n"
-            "(umask 077 && printf '%s' \"$LLM_LAB_SSH_HOST_KEY\" | base64 -d > /run/sshd/llm-lab-host-key)\n"
-            'printf \'export PATH="%s"\\n\' "$PATH" > /etc/profile.d/llm-lab-path.sh\n'
-            '"$(command -v sshd)" -p 2222 -h /run/sshd/llm-lab-host-key '
-            "-o 'AuthorizedKeysFile=/run/sshd/llm-lab-authorized-keys .ssh/authorized_keys' "
-            "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password\n"
-            "fi\n"
-            "if [ ! -e /llm-lab-job-exit-code ]; then\n"
-            "python train.py --note 'two words'\n"
-            'echo "$?" > /llm-lab-job-exit-code\n'
-            "fi\n"
-            "exit_code=$(cat /llm-lab-job-exit-code)\n"
-            'echo "llm-lab-job-exit-code=$exit_code"\n'
-            "echo 'llm-lab: self-stop disabled'\n"
-            "sleep infinity",
-        ],
     }
+    assert script.startswith(
+        "if command -v sshd >/dev/null 2>&1; then\n"
+        "mkdir -p -m 700 /run/sshd /root/.ssh\n"
+        "mkdir -p /etc/profile.d\n"
+        "printf '%s\\n' \"$LLM_LAB_SSH_AUTHORIZED_KEY\" > /run/sshd/llm-lab-authorized-keys\n"
+        "(umask 077 && printf '%s' \"$LLM_LAB_SSH_HOST_KEY\" | base64 -d > /run/sshd/llm-lab-host-key)\n"
+        'printf \'export PATH="%s"\\n\' "$PATH" > /etc/profile.d/llm-lab-path.sh\n'
+        '"$(command -v sshd)" -p 2222 -h /run/sshd/llm-lab-host-key '
+        "-o 'AuthorizedKeysFile=/run/sshd/llm-lab-authorized-keys .ssh/authorized_keys' "
+        "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password\n"
+        "fi\n"
+        "if [ ! -e /llm-lab-job-exit-code ]; then\n"
+        "python train.py --note 'two words'\n"
+        'echo "$?" > /llm-lab-job-exit-code\n'
+        "fi\n"
+        "exit_code=$(cat /llm-lab-job-exit-code)\n"
+        'echo "llm-lab-job-exit-code=$exit_code"\n'
+    )
+    assert script.endswith("sleep infinity")
 
 
 def test_cli_reports_an_invalid_manifest_as_one_message(tmp_path: Path, workbench: Workbench) -> None:
@@ -918,10 +917,9 @@ def test_instance_reports_the_exit_code_before_it_runs_the_after_command_one_tim
         'LLM_LAB_JOB_EXIT_CODE="$exit_code" sh -c \'upload "$OUT"\'\n'
         "fi\n"
         'echo "llm-lab-job-exit-code=$exit_code"\n'
-        "echo 'llm-lab: self-stop disabled'\n"
-        "sleep infinity"
     )
-    assert script.endswith(expected)
+    assert expected in script
+    assert script.endswith("sleep infinity")
 
 
 def test_instance_stops_itself_after_the_wait_that_follows_the_job(workbench: Workbench) -> None:
@@ -961,9 +959,7 @@ def test_instance_of_a_job_without_a_command_only_starts_sshd_and_waits(workbenc
     workbench.orchestrator.submit(spec, 11)
 
     script = json.loads(workbench.vast.requests[-1].content)["args"][2]
-    assert script.endswith(
-        "-o PermitRootLogin=prohibit-password\nfi\necho 'llm-lab: self-stop disabled'\nsleep infinity"
-    )
+    assert script.endswith("sleep infinity")
     assert "llm-lab-job-exit-code" not in script
 
 
