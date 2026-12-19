@@ -62,10 +62,6 @@ target "vllm" {
   tags = ["llm-lab-vllm"]
 }
 
-variable "IPYKERNEL_VERSION" {
-  default = "7.4.0"
-}
-
 variable "UNSLOTH_VERSION" {
   default = "2026.12.1"
 }
@@ -98,7 +94,6 @@ target "unsloth" {
     PEFT_VERSION         = PEFT_VERSION
     BITSANDBYTES_VERSION = BITSANDBYTES_VERSION
     TENSORBOARD_VERSION  = TENSORBOARD_VERSION
-    IPYKERNEL_VERSION    = IPYKERNEL_VERSION
   }
   tags = ["llm-lab-unsloth"]
 }
