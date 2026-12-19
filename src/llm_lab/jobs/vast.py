@@ -156,6 +156,17 @@ def build_job_script(spec: JobSpec) -> list[str]:
 def build_instance_request(
     spec: JobSpec, secrets: Mapping[str, SecretStr], access: InstanceAccess, settings: Settings
 ) -> dict[str, object]:
+    match spec.ttl_seconds_after_finished:
+        case None:
+            self_destroy: list[str] = []
+        case int() as seconds:
+            self_destroy = [
+                f"sleep {seconds}",
+                'curl -fsS -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
+                f'"{settings.vast_api_url}/v0/instances/$CONTAINER_ID/"',
+            ]
+        case _:
+            assert_never(spec.ttl_seconds_after_finished)
     # Vast.ai overwrites /root/.ssh/authorized_keys after the container starts.
     script = "\n".join(
         [
@@ -170,6 +181,7 @@ def build_instance_request(
             "-o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=prohibit-password",
             "fi",
             *build_job_script(spec),
+            *self_destroy,
             # The container stays up after the job, so that it does not exit and restart.
             "sleep infinity",
         ]

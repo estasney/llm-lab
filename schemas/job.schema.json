@@ -138,6 +138,20 @@
       "default": null,
       "description": "Command that the instance runs one time after the command ends. LLM_LAB_JOB_EXIT_CODE holds the exit code of the command.",
       "title": "After Command"
+    },
+    "ttl_seconds_after_finished": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Time in seconds that the instance stays after the command and the after_command end. Then the instance destroys itself. Without it, the instance stays until it is destroyed.",
+      "title": "Ttl Seconds After Finished"
     }
   },
   "required": [

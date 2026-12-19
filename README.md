@@ -21,6 +21,7 @@ A job manifest is a YAML file with these fields:
 - `secret_environment`: optional environment variables whose values llm-lab reads on your machine. See [Job secrets](#job-secrets).
 - `disk_gb`: the disk size.
 - `after_command`: an optional command that runs on the instance after the command ends. It needs a `command`. See [Command after the job](#command-after-the-job).
+- `ttl_seconds_after_finished`: an optional time that the instance stays after the command and the after_command end. Then the instance destroys itself. It needs a `command`.
 
 The manifest does not select the machine. You give a Vast.ai offer ID to `llm-lab jobs submit`. An offer ID is valid only for a short time, so it is not a field of the manifest.
 
@@ -121,7 +122,9 @@ llm-lab keeps no record of jobs. The Vast.ai label of an instance is `llm-lab-jo
 - `llm-lab jobs status <name>` prints one line about what Vast.ai shows: `absent`, `running instance=<ID>`, `finished instance=<ID> exit_code=<code>`, or `halted instance=<ID> state=<Vast.ai state>` when the instance stopped before its log had an exit code. The instance writes the exit code to its log when the command ends, before the after_command starts. A job without a command has no exit code, so the line is `running instance=<ID>` while the instance runs. The command changes nothing.
 - `llm-lab jobs destroy <name>` destroys each instance of the job and deletes its SSH keys. The after_command does not run if it has not started.
 
-The instance costs money until you run `llm-lab jobs destroy <name>`. It stays up after the command and the after_command end, and a job without a command never ends by itself.
+The instance costs money until it is destroyed. Without `ttl_seconds_after_finished`, it stays up after the command and the after_command end, until you run `llm-lab jobs destroy <name>`. A job without a command never ends by itself.
+
+With `ttl_seconds_after_finished`, the instance destroys itself through the Vast.ai API when that time ends. The image needs `curl`. The exit code of the command does not change this. After that, `llm-lab jobs status <name>` prints `absent`, and `llm-lab jobs destroy <name>` deletes the SSH keys. If the container restarts during the wait, the wait starts again.
 
 `llm-lab jobs status` exits with code 0 when it can report, also when the command of the job failed. It exits with code 1 when it cannot report, for example when Vast.ai returns an error or when the job has more than one instance.
 
