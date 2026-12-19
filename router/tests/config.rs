@@ -41,7 +41,7 @@ fn router_refuses_two_models_with_one_name() {
     let refusal = refusal_of(&["--model", "a=x", "--model", "a=y"], |_| {});
 
     assert!(
-        refusal.contains("more than one `--model` has the name `a`"),
+        refusal.contains("more than one model has the name `a`"),
         "{refusal}"
     );
 }
@@ -51,7 +51,7 @@ fn router_refuses_vllm_arguments_for_an_unknown_model() {
     let refusal = refusal_of(&["--model", "a=x", "--vllm-args", "b=--dtype auto"], |_| {});
 
     assert!(
-        refusal.contains("`--vllm-args` names the unknown model `b`"),
+        refusal.contains("the arguments name the unknown model `b`"),
         "{refusal}"
     );
 }
@@ -71,7 +71,7 @@ fn router_refuses_two_vllm_argument_strings_for_one_model() {
     );
 
     assert!(
-        refusal.contains("more than one `--vllm-args` names the model `a`"),
+        refusal.contains("the model `a` has more than one list of arguments"),
         "{refusal}"
     );
 }
@@ -91,7 +91,7 @@ fn router_refuses_a_startup_load_of_an_unknown_model() {
     let refusal = refusal_of(&["--model", "a=x", "--load-on-startup", "b"], |_| {});
 
     assert!(
-        refusal.contains("`--load-on-startup` names the unknown model `b`"),
+        refusal.contains("the startup models include the unknown model `b`"),
         "{refusal}"
     );
 }
@@ -113,9 +113,7 @@ fn router_refuses_more_startup_models_than_the_largest_number_of_loaded_models()
     );
 
     assert!(
-        refusal.contains(
-            "2 models have `--load-on-startup`, but the largest number of loaded models is 1"
-        ),
+        refusal.contains("2 models load on startup, but the largest number of loaded models is 1"),
         "{refusal}"
     );
 }

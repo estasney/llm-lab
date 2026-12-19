@@ -162,20 +162,17 @@ impl Config {
         let mut names = HashSet::new();
         for model in &arguments.models {
             if !names.insert(model.name.as_str()) {
-                return Err(format!(
-                    "more than one `--model` has the name `{}`",
-                    model.name
-                ));
+                return Err(format!("more than one model has the name `{}`", model.name));
             }
         }
         let mut arguments_of_models = HashMap::new();
         for ModelArguments { name, arguments } in arguments.vllm_args {
             if !names.contains(name.as_str()) {
-                return Err(format!("`--vllm-args` names the unknown model `{name}`"));
+                return Err(format!("the arguments name the unknown model `{name}`"));
             }
             if arguments_of_models.contains_key(&name) {
                 return Err(format!(
-                    "more than one `--vllm-args` names the model `{name}`"
+                    "the model `{name}` has more than one list of arguments"
                 ));
             }
             arguments_of_models.insert(name, arguments);
@@ -186,13 +183,13 @@ impl Config {
             .find(|name| !names.contains(name.as_str()))
         {
             return Err(format!(
-                "`--load-on-startup` names the unknown model `{name}`"
+                "the startup models include the unknown model `{name}`"
             ));
         }
         let startup_names: HashSet<String> = arguments.load_on_startup.into_iter().collect();
         if startup_names.len() > arguments.models_max.get() {
             return Err(format!(
-                "{} models have `--load-on-startup`, but the largest number of loaded models is {}",
+                "{} models load on startup, but the largest number of loaded models is {}",
                 startup_names.len(),
                 arguments.models_max
             ));
