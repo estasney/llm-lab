@@ -22,7 +22,6 @@ RUN apt-get update \
     procps \
     rsync \
     tmux \
-    tree \
  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
  && echo 'export LANG=C.UTF-8' > /etc/profile.d/llm-lab-locale.sh
 
