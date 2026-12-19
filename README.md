@@ -170,25 +170,14 @@ llm-lab-router --models-max 2 \
 
 Each vLLM process reserves the share of the GPU memory that `--gpu-memory-utilization` gives, so set the shares of the loaded models to fit.
 
+To run the router as a job, make that command the `command` of a manifest with the `llm-lab-vllm` image. The router exits with code 1 when a backend fails, and the job ends with that exit code. Use the steps of [Remote vLLM server](#remote-vllm-server) to reach it.
+
 Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `large`. The router and each vLLM process write to the instance log.
 
 - The `model` field of a JSON body names the model. `?model=<name>` names it for other requests.
 - `GET /models`: the models, the status of each, and the Unix socket of each backend that runs.
 - `POST /models/load` and `POST /models/unload` with the body `{"model": "<name>"}`. `?wait=true` waits for the result.
 - `?autoload=true` or `?autoload=false` replaces the autoload setting for one request.
-
-## Notebook session
-
-A notebook session is a job whose command is `jupyter-lab`. Each image holds JupyterLab in an environment of its own, and a kernel that runs in the environment of the image: `vLLM` in `llm-lab-vllm` and `Unsloth` in `llm-lab-unsloth`. JupyterLab listens only on the loopback interface of the instance, and your machine reaches it through an SSH port forward.
-
-1. Write a manifest with one of the two images and the command `[jupyter-lab, --ip, 127.0.0.1, --port, "8888", --no-browser, --allow-root, --ServerApp.root_dir=/workspace]`. JupyterLab does not end by itself, so the instance runs and costs money until you run `llm-lab jobs destroy <name>`.
-2. Run `llm-lab jobs submit <manifest> --offer <offer ID>`. See [Finding an offer](#finding-an-offer).
-3. Run `llm-lab jobs ssh-config <name> > <name>.ssh`.
-4. Run `jupyter-server list` in a shell from `ssh -F <name>.ssh <name>`. The command prints the URL of the server with its token.
-5. Run `ssh -F <name>.ssh -N -L 8888:127.0.0.1:8888 <name>`, and open the URL from step 4.
-6. Run `llm-lab jobs destroy <name>` when you do not need the session.
-
-PyCharm and VS Code can also connect to the URL from step 4 as a remote Jupyter server. The notebook files then stay on your machine, and the cells run on the instance.
 
 ## Setup
 
@@ -204,11 +193,9 @@ The directory `docker` holds one Dockerfile for each image. The images hold the 
 - `llm-lab-vllm` holds vLLM in `/opt/vllm` and `llm-lab-router`. See [Model router](#model-router).
 - `llm-lab-unsloth` holds the training stack (Unsloth, TRL, PEFT and bitsandbytes) and TensorBoard in `/opt/unsloth`.
 
-The two images start from the `base` image and share its layers: the CUDA toolkit, uv, one Python version, `sshd`, `rsync` and JupyterLab. The environment of each image is first on the `PATH`.
+The two images start from the `base` image and share its layers: the CUDA toolkit, uv, one Python version, `sshd` and `rsync`. The environment of each image is first on the `PATH`.
 
-JupyterLab is a uv tool in `/opt/uv-tools`, apart from the two environments. Each environment holds only `ipykernel`, and its kernel specification is in `/usr/local/share/jupyter/kernels`.
-
-`docker/router/Dockerfile` builds `llm-lab-router` on the base image, and the vLLM image copies the program from that build.
+`docker/router/Dockerfile` builds `llm-lab-router` on the CUDA image, and the vLLM image copies the program from that build.
 
 `docker-bake.hcl` connects the Dockerfiles and holds each version. A Dockerfile has no default versions, so build an image only with `docker buildx bake`.
 
@@ -231,7 +218,6 @@ An environment variable with the name of a bake variable replaces its value. The
 - `UNSLOTH_VERSION`: `unsloth` and `unsloth_zoo`. `TRL_VERSION` must fit its bound.
 - `TRL_VERSION`, `PEFT_VERSION` and `BITSANDBYTES_VERSION`: the versions of the training stack.
 - `TENSORBOARD_VERSION`: the TensorBoard version.
-- `JUPYTERLAB_VERSION` and `IPYKERNEL_VERSION`: the versions of JupyterLab and of the kernel package in each environment.
 
 ### Training metrics
 
