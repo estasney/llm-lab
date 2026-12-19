@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
@@ -13,12 +12,13 @@ use serde::Deserialize;
 #[derive(Parser)]
 #[command(version)]
 pub struct Arguments {
-    /// JSON file that defines the backends.
+    /// JSON text that defines the backends.
     ///
     /// `models` maps each model name to `model` (repository or path, default: the name), `args` and
     /// `load_on_startup`. `args` holds arguments for each backend. `command` holds the backend program (default:
     /// ["vllm", "serve"]).
-    backends: PathBuf,
+    #[arg(long, env = "LLM_LAB_ROUTER_BACKENDS")]
+    backends: String,
 
     /// Address of the router
     #[arg(long, env = "LLM_LAB_ROUTER_LISTEN", default_value = "127.0.0.1:8000")]
@@ -137,13 +137,10 @@ impl Default for Backends {
 
 impl Config {
     pub fn read(arguments: Arguments) -> Result<Self, String> {
-        let path = arguments.backends.display();
-        let text = std::fs::read_to_string(&arguments.backends)
-            .map_err(|error| format!("cannot read {path}: {error}"))?;
-        let backends: Backends =
-            serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+        let backends: Backends = serde_json::from_str(&arguments.backends)
+            .map_err(|error| format!("--backends: {error}"))?;
         if backends.models.is_empty() {
-            return Err(format!("{path}: `models` holds no model"));
+            return Err("--backends: `models` holds no model".to_owned());
         }
         let startup_count = backends
             .models

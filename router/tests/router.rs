@@ -135,15 +135,10 @@ impl RouterProcess {
         if backends.get("command").is_none() {
             backends["command"] = json!(["sh", "-c", "exec sleep 600", "backend"]);
         }
-        let directory =
-            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("router-{listen_port}"));
-        std::fs::create_dir_all(&directory).unwrap();
-        let backends_path = directory.join("backends.json");
-        std::fs::write(&backends_path, backends.to_string()).unwrap();
 
         let router = Self {
             process: Command::new(Path::new(env!("CARGO_BIN_EXE_llm-lab-router")))
-                .arg(backends_path)
+                .args(["--backends", &backends.to_string()])
                 .args(["--listen", &format!("127.0.0.1:{listen_port}")])
                 .args(["--stop-timeout-seconds", "2"])
                 .args(options)
