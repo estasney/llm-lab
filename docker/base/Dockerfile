@@ -8,7 +8,22 @@ ARG PYTHON_VERSION
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    curl openssh-server rsync tmux neovim htop nvtop less procps iproute2 lsof jq ncdu tree git bash-completion \
+    bash-completion \
+    curl \
+    git \
+    htop \
+    iproute2 \
+    jq \
+    less \
+    lsof \
+    ncdu \
+    neovim \
+    nvtop \
+    openssh-server \
+    procps \
+    rsync \
+    tmux \
+    tree \
  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
  && echo 'export LANG=C.UTF-8' > /etc/profile.d/llm-lab-locale.sh
 
