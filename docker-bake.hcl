@@ -10,10 +10,6 @@ variable "PYTHON_VERSION" {
   default = "3.12"
 }
 
-variable "JUPYTERLAB_VERSION" {
-  default = "4.6.6"
-}
-
 variable "IPYKERNEL_VERSION" {
   default = "7.4.0"
 }
@@ -62,10 +58,9 @@ group "default" {
 target "base" {
   dockerfile = "docker/base/Dockerfile"
   args = {
-    CUDA_IMAGE         = CUDA_IMAGE
-    UV_IMAGE           = UV_IMAGE
-    PYTHON_VERSION     = PYTHON_VERSION
-    JUPYTERLAB_VERSION = JUPYTERLAB_VERSION
+    CUDA_IMAGE     = CUDA_IMAGE
+    UV_IMAGE       = UV_IMAGE
+    PYTHON_VERSION = PYTHON_VERSION
   }
 }
 
