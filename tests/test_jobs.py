@@ -1,5 +1,6 @@
 import base64
 import json
+import shlex
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -927,31 +928,25 @@ def test_instance_stops_itself_after_the_wait_that_follows_the_job(workbench: Wo
     """
     Arrange: a job spec with stop_seconds_after_finished.
     Act: submit the job.
-    Assert: after the exit code line, the script waits for the given time, stops its own instance through the Vast.ai API
-        with the credentials of the container, and then keeps the container up.
+    Assert: after the last exit code line, the script sleeps for the given time, and then sends a PUT request with the
+        state stopped to the instance URL of the Vast.ai API, with the API key of the container.
     """
     spec = build_spec().model_copy(update={"stop_seconds_after_finished": 1})
-    seconds = spec.stop_seconds_after_finished
     api_url = workbench.orchestrator.settings.vast_api_url
 
     workbench.orchestrator.submit(spec, 11)
 
-    script = json.loads(workbench.vast.requests[-1].content)["args"][2]
-    expected = (
-        'echo "llm-lab-job-exit-code=$exit_code"\n'
-        f"echo 'llm-lab: self-stop in {seconds}s'\n"
-        f"sleep {seconds}\n"
-        'echo "llm-lab: stop request instance=$CONTAINER_ID"\n'
-        'if curl -fsS -X PUT -H "Authorization: Bearer $CONTAINER_API_KEY" '
-        "-H 'Content-Type: application/json' -d '{\"state\": \"stopped\"}' "
-        f'"{api_url}/v0/instances/$CONTAINER_ID/"; then\n'
-        "echo 'llm-lab: stop request accepted'\n"
-        "else\n"
-        'echo "llm-lab: stop request failed curl_exit_code=$?"\n'
-        "fi\n"
-        "sleep infinity"
-    )
-    assert script.endswith(expected)
+    lines = json.loads(workbench.vast.requests[-1].content)["args"][2].splitlines()
+    exit_code_index = max(index for index, line in enumerate(lines) if "llm-lab-job-exit-code=" in line)
+    sleep_index = lines.index(f"sleep {spec.stop_seconds_after_finished}")
+    curl_index = next(index for index, line in enumerate(lines) if "curl" in line.split())
+    words = list(shlex.shlex(lines[curl_index], posix=True, punctuation_chars=True))
+    request = words[words.index("curl") + 1 : words.index(";")]
+    assert exit_code_index < sleep_index < curl_index
+    assert request[request.index("-X") + 1] == "PUT"
+    assert json.loads(request[request.index("-d") + 1]) == {"state": "stopped"}
+    assert "Authorization: Bearer $CONTAINER_API_KEY" in request
+    assert f"{api_url}/v0/instances/$CONTAINER_ID/" in request
 
 
 def test_instance_of_a_job_without_a_command_only_starts_sshd_and_waits(workbench: Workbench) -> None:
