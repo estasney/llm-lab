@@ -150,7 +150,7 @@
         }
       ],
       "default": null,
-      "description": "Time in seconds that the instance stays after the command and the after_command end. Then the instance stops itself. Without it, the instance stays up until it is destroyed.",
+      "description": "Seconds after the command and the after_command end until the instance stops itself.",
       "title": "Stop Seconds After Finished"
     }
   },

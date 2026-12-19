@@ -80,8 +80,7 @@ class JobSpec(BaseModel):
     )
     stop_seconds_after_finished: PositiveInt | None = Field(
         default=None,
-        description="Time in seconds that the instance stays after the command and the after_command end. Then the "
-        "instance stops itself. Without it, the instance stays up until it is destroyed.",
+        description="Seconds after the command and the after_command end until the instance stops itself.",
     )
 
     @model_validator(mode="after")
