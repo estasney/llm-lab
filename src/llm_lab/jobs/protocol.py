@@ -97,11 +97,9 @@ class JobSpec(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def reject_ttl_without_command(self) -> Self:
+    def reject_stop_without_command(self) -> Self:
         if self.stop_seconds_after_finished is not None and self.command is None:
-            raise ValueError(
-                "stop_seconds_after_finished needs a command, because its time starts after the command ends"
-            )
+            raise ValueError("stop_seconds_after_finished needs a command")
         return self
 
 
