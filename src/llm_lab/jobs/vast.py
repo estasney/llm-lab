@@ -158,21 +158,18 @@ def build_instance_request(
 ) -> dict[str, object]:
     match spec.stop_seconds_after_finished:
         case None:
-            self_stop = ["echo 'llm-lab: the instance stays up until llm-lab jobs destroy runs.'"]
+            self_stop = ["echo 'llm-lab: self-stop disabled'"]
         case int() as seconds:
             self_stop = [
-                f'echo "llm-lab: the job ended with exit code $exit_code. '
-                f'The instance stops itself in {seconds} seconds."',
+                f"echo 'llm-lab: self-stop in {seconds}s'",
                 f"sleep {seconds}",
-                'echo "llm-lab: the instance $CONTAINER_ID sends a stop request to the Vast.ai API."',
+                'echo "llm-lab: stop request instance=$CONTAINER_ID"',
                 'if curl -fsS -X PUT -H "Authorization: Bearer $CONTAINER_API_KEY" '
                 "-H 'Content-Type: application/json' -d '{\"state\": \"stopped\"}' "
                 f'"{settings.vast_api_url}/v0/instances/$CONTAINER_ID/"; then',
-                "echo 'llm-lab: Vast.ai accepted the stop request. The instance stops soon. "
-                "Its disk costs money until llm-lab jobs destroy runs.'",
+                "echo 'llm-lab: stop request accepted'",
                 "else",
-                'echo "llm-lab: the stop request failed with curl exit code $?. '
-                'The instance stays up until llm-lab jobs destroy runs."',
+                'echo "llm-lab: stop request failed curl_exit_code=$?"',
                 "fi",
             ]
         case _:

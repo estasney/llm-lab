@@ -279,7 +279,7 @@ def test_submit_rents_the_given_offer_and_returns_while_the_instance_runs(workbe
             "fi\n"
             "exit_code=$(cat /llm-lab-job-exit-code)\n"
             'echo "llm-lab-job-exit-code=$exit_code"\n'
-            "echo 'llm-lab: the instance stays up until llm-lab jobs destroy runs.'\n"
+            "echo 'llm-lab: self-stop disabled'\n"
             "sleep infinity",
         ],
     }
@@ -925,7 +925,7 @@ def test_instance_reports_the_exit_code_before_it_runs_the_after_command_one_tim
         'LLM_LAB_JOB_EXIT_CODE="$exit_code" sh -c \'upload "$OUT"\'\n'
         "fi\n"
         'echo "llm-lab-job-exit-code=$exit_code"\n'
-        "echo 'llm-lab: the instance stays up until llm-lab jobs destroy runs.'\n"
+        "echo 'llm-lab: self-stop disabled'\n"
         "sleep infinity"
     )
     assert script.endswith(expected)
@@ -945,17 +945,15 @@ def test_instance_stops_itself_after_the_wait_that_follows_the_job(workbench: Wo
     script = json.loads(workbench.vast.requests[-1].content)["args"][2]
     expected = (
         'echo "llm-lab-job-exit-code=$exit_code"\n'
-        'echo "llm-lab: the job ended with exit code $exit_code. The instance stops itself in 600 seconds."\n'
+        "echo 'llm-lab: self-stop in 600s'\n"
         "sleep 600\n"
-        'echo "llm-lab: the instance $CONTAINER_ID sends a stop request to the Vast.ai API."\n'
+        'echo "llm-lab: stop request instance=$CONTAINER_ID"\n'
         'if curl -fsS -X PUT -H "Authorization: Bearer $CONTAINER_API_KEY" '
         "-H 'Content-Type: application/json' -d '{\"state\": \"stopped\"}' "
         '"https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"; then\n'
-        "echo 'llm-lab: Vast.ai accepted the stop request. The instance stops soon. "
-        "Its disk costs money until llm-lab jobs destroy runs.'\n"
+        "echo 'llm-lab: stop request accepted'\n"
         "else\n"
-        'echo "llm-lab: the stop request failed with curl exit code $?. '
-        'The instance stays up until llm-lab jobs destroy runs."\n'
+        'echo "llm-lab: stop request failed curl_exit_code=$?"\n'
         "fi\n"
         "sleep infinity"
     )
@@ -975,9 +973,7 @@ def test_instance_of_a_job_without_a_command_only_starts_sshd_and_waits(workbenc
 
     script = json.loads(workbench.vast.requests[-1].content)["args"][2]
     assert script.endswith(
-        "-o PermitRootLogin=prohibit-password\nfi\n"
-        "echo 'llm-lab: the instance stays up until llm-lab jobs destroy runs.'\n"
-        "sleep infinity"
+        "-o PermitRootLogin=prohibit-password\nfi\necho 'llm-lab: self-stop disabled'\nsleep infinity"
     )
     assert "llm-lab-job-exit-code" not in script
 
