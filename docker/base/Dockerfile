@@ -17,7 +17,6 @@ RUN apt-get update \
     less \
     lsof \
     ncdu \
-    neovim \
     nvtop \
     openssh-server \
     procps \
