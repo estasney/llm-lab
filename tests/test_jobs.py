@@ -585,27 +585,19 @@ def test_invalid_manifest_is_rejected(change: dict[str, object]) -> None:
         JobSpec.model_validate(build_spec().model_dump() | change)
 
 
-def test_manifest_with_an_after_command_and_no_command_is_rejected() -> None:
+@pytest.mark.parametrize("field", ["after_command", "stop_seconds_after_finished"])
+def test_manifest_with_a_field_that_needs_a_command_and_no_command_is_rejected(field: str) -> None:
     """
-    Arrange: the fields of a valid job spec without a command and with an after_command.
+    Arrange: the fields of a valid job spec with an after_command and stop_seconds_after_finished, then without a
+        command and with only the given field of the two.
     Act: validate the fields as a job spec.
-    Assert: the validation raises a validation error that says the after_command needs a command.
+    Assert: the validation raises a validation error that says the given field needs a command.
     """
-    fields = build_spec().model_dump() | {"command": None, "after_command": ["upload"]}
+    valid = build_spec().model_copy(update={"after_command": ("upload",), "stop_seconds_after_finished": 1})
+    other = ({"after_command", "stop_seconds_after_finished"} - {field}).pop()
+    fields = valid.model_dump(exclude={"command", other})
 
-    with pytest.raises(ValidationError, match="after_command needs a command"):
-        JobSpec.model_validate(fields)
-
-
-def test_manifest_with_a_ttl_and_no_command_is_rejected() -> None:
-    """
-    Arrange: the fields of a valid job spec without a command and with stop_seconds_after_finished.
-    Act: validate the fields as a job spec.
-    Assert: the validation raises a validation error that says stop_seconds_after_finished needs a command.
-    """
-    fields = build_spec().model_dump() | {"command": None, "stop_seconds_after_finished": 600}
-
-    with pytest.raises(ValidationError, match="stop_seconds_after_finished needs a command"):
+    with pytest.raises(ValidationError, match=f"{field} needs a command"):
         JobSpec.model_validate(fields)
 
 
@@ -938,19 +930,21 @@ def test_instance_stops_itself_after_the_wait_that_follows_the_job(workbench: Wo
     Assert: after the exit code line, the script waits for the given time, stops its own instance through the Vast.ai API
         with the credentials of the container, and then keeps the container up.
     """
-    spec = build_spec().model_copy(update={"stop_seconds_after_finished": 600})
+    spec = build_spec().model_copy(update={"stop_seconds_after_finished": 1})
+    seconds = spec.stop_seconds_after_finished
+    api_url = workbench.orchestrator.settings.vast_api_url
 
     workbench.orchestrator.submit(spec, 11)
 
     script = json.loads(workbench.vast.requests[-1].content)["args"][2]
     expected = (
         'echo "llm-lab-job-exit-code=$exit_code"\n'
-        "echo 'llm-lab: self-stop in 600s'\n"
-        "sleep 600\n"
+        f"echo 'llm-lab: self-stop in {seconds}s'\n"
+        f"sleep {seconds}\n"
         'echo "llm-lab: stop request instance=$CONTAINER_ID"\n'
         'if curl -fsS -X PUT -H "Authorization: Bearer $CONTAINER_API_KEY" '
         "-H 'Content-Type: application/json' -d '{\"state\": \"stopped\"}' "
-        '"https://console.vast.ai/api/v0/instances/$CONTAINER_ID/"; then\n'
+        f'"{api_url}/v0/instances/$CONTAINER_ID/"; then\n'
         "echo 'llm-lab: stop request accepted'\n"
         "else\n"
         'echo "llm-lab: stop request failed curl_exit_code=$?"\n'
