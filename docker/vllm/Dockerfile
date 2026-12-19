@@ -27,8 +27,8 @@ RUN /opt/vllm/bin/python -m ipykernel install --prefix /usr/local --name vllm --
 ENV PATH=/opt/vllm/bin:$PATH
 
 COPY --from=router /llm-lab-router /usr/local/bin/llm-lab-router
-COPY --chmod=755 docker/vllm/entrypoint.sh /usr/local/bin/llm-lab-vllm-entrypoint
+COPY --chmod=755 docker/vllm/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # A new ENTRYPOINT removes the CMD of the base image.
-ENTRYPOINT ["llm-lab-vllm-entrypoint"]
+ENTRYPOINT ["entrypoint.sh"]
 CMD ["bash"]
