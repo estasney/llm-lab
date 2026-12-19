@@ -40,8 +40,5 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY --from=uv /uv /uvx /bin/
 RUN uv python install "${PYTHON_VERSION}"
 
-COPY --chmod=755 docker/base/entrypoint.sh /usr/local/bin/llm-lab-entrypoint
-
 WORKDIR /workspace
-ENTRYPOINT ["llm-lab-entrypoint"]
 CMD ["bash"]
