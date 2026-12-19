@@ -45,10 +45,6 @@ target "router" {
   }
 }
 
-variable "IPYKERNEL_VERSION" {
-  default = "7.4.0"
-}
-
 variable "VLLM_COMMIT" {
   default = "2ad233060010b2223834719d44f8420214159746"
 }
@@ -60,11 +56,14 @@ target "vllm" {
     router = "target:router"
   }
   args = {
-    VLLM_COMMIT       = VLLM_COMMIT
-    TORCH_BACKEND     = TORCH_BACKEND
-    IPYKERNEL_VERSION = IPYKERNEL_VERSION
+    VLLM_COMMIT   = VLLM_COMMIT
+    TORCH_BACKEND = TORCH_BACKEND
   }
   tags = ["llm-lab-vllm"]
+}
+
+variable "IPYKERNEL_VERSION" {
+  default = "7.4.0"
 }
 
 variable "UNSLOTH_VERSION" {
