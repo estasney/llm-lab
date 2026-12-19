@@ -158,12 +158,20 @@ def build_instance_request(
 ) -> dict[str, object]:
     match spec.ttl_seconds_after_finished:
         case None:
-            self_destroy: list[str] = []
+            self_destroy = ["echo 'llm-lab: the instance stays up until llm-lab jobs destroy runs.'"]
         case int() as seconds:
             self_destroy = [
+                f'echo "llm-lab: the job ended with exit code $exit_code. '
+                f'The instance destroys itself in {seconds} seconds."',
                 f"sleep {seconds}",
-                'curl -fsS -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
-                f'"{settings.vast_api_url}/v0/instances/$CONTAINER_ID/"',
+                'echo "llm-lab: the instance $CONTAINER_ID sends a destroy request to the Vast.ai API."',
+                'if curl -fsS -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" '
+                f'"{settings.vast_api_url}/v0/instances/$CONTAINER_ID/"; then',
+                "echo 'llm-lab: Vast.ai accepted the destroy request. The instance stops soon.'",
+                "else",
+                'echo "llm-lab: the destroy request failed with curl exit code $?. '
+                'The instance stays up until llm-lab jobs destroy runs."',
+                "fi",
             ]
         case _:
             assert_never(spec.ttl_seconds_after_finished)

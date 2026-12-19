@@ -124,7 +124,7 @@ llm-lab keeps no record of jobs. The Vast.ai label of an instance is `llm-lab-jo
 
 The instance costs money until it is destroyed. Without `ttl_seconds_after_finished`, it stays up after the command and the after_command end, until you run `llm-lab jobs destroy <name>`. A job without a command never ends by itself.
 
-With `ttl_seconds_after_finished`, the instance destroys itself through the Vast.ai API when that time ends. The image needs `curl`. The exit code of the command does not change this. After that, `llm-lab jobs status <name>` prints `absent`, and `llm-lab jobs destroy <name>` deletes the SSH keys. If the container restarts during the wait, the wait starts again.
+With `ttl_seconds_after_finished`, the instance destroys itself through the Vast.ai API when that time ends. The image needs `curl`. The exit code of the command does not change this. After that, `llm-lab jobs status <name>` prints `absent`, and `llm-lab jobs destroy <name>` deletes the SSH keys. If the container restarts during the wait, the wait starts again. The instance log has a line for each step and for a failed destroy request. After a failed request, the instance stays up.
 
 `llm-lab jobs status` exits with code 0 when it can report, also when the command of the job failed. It exits with code 1 when it cannot report, for example when Vast.ai returns an error or when the job has more than one instance.
 
