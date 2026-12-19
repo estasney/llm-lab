@@ -1,7 +1,6 @@
 FROM base
 ARG VLLM_COMMIT
 ARG TORCH_BACKEND
-ARG IPYKERNEL_VERSION
 
 # vLLM compiles GPU kernels at runtime with nvcc and g++.
 RUN apt-get update \
@@ -15,14 +14,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv venv /opt/vllm \
  && uv pip install --python /opt/vllm --torch-backend "${TORCH_BACKEND}" \
     --extra-index-url "https://wheels.vllm.ai/${VLLM_COMMIT}/${TORCH_BACKEND}" \
-    vllm "ipykernel==${IPYKERNEL_VERSION}"
+    vllm
 
 # FlashInfer installs the kernels of every architecture. The cache mount keeps a second copy of them out of the layer.
 RUN --mount=type=cache,target=/root/.cache/uv \
     /opt/vllm/bin/flashinfer download-kernels
-
-RUN /opt/vllm/bin/python -m ipykernel install --prefix /usr/local --name vllm --display-name vLLM \
-    --env VIRTUAL_ENV /opt/vllm
 
 ENV PATH=/opt/vllm/bin:$PATH
 
