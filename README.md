@@ -21,6 +21,7 @@ A job manifest is a YAML file with these fields:
 - `secret_environment`: optional environment variables whose values llm-lab reads on your machine. See [Job secrets](#job-secrets).
 - `disk_gb`: the disk size.
 - `after_command`: an optional command that runs on the instance after the command ends. It needs a `command`. See [Command after the job](#command-after-the-job).
+- `stop_seconds_after_finished`: optional seconds after the command and the after_command end until the instance stops itself. It needs a `command`.
 
 The manifest does not select the machine. You give a Vast.ai offer ID to `llm-lab jobs submit`. An offer ID is valid only for a short time, so it is not a field of the manifest.
 
@@ -122,6 +123,8 @@ llm-lab keeps no record of jobs. The Vast.ai label of an instance is `llm-lab-jo
 - `llm-lab jobs destroy <name>` destroys each instance of the job and deletes its SSH keys. The after_command does not run if it has not started.
 
 The instance costs money until you run `llm-lab jobs destroy <name>`. It stays up after the command and the after_command end, and a job without a command never ends by itself.
+
+With `stop_seconds_after_finished`, the instance stops itself with `curl` through the Vast.ai API when that time ends.
 
 `llm-lab jobs status` exits with code 0 when it can report, also when the command of the job failed. It exits with code 1 when it cannot report, for example when Vast.ai returns an error or when the job has more than one instance.
 

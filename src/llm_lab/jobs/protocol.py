@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveFloat, Tag, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, PositiveFloat, PositiveInt, Tag, model_validator
 
 type JobName = Annotated[str, Field(pattern=r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")]
 type EnvironmentName = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
@@ -78,6 +78,10 @@ class JobSpec(BaseModel):
         description="Command that the instance runs one time after the command ends. LLM_LAB_JOB_EXIT_CODE holds "
         "the exit code of the command.",
     )
+    stop_seconds_after_finished: PositiveInt | None = Field(
+        default=None,
+        description="Seconds after the command and the after_command end until the instance stops itself.",
+    )
 
     @model_validator(mode="after")
     def reject_names_in_both_environments(self) -> Self:
@@ -90,6 +94,12 @@ class JobSpec(BaseModel):
     def reject_after_command_without_command(self) -> Self:
         if self.after_command is not None and self.command is None:
             raise ValueError("after_command needs a command, because it runs after the command ends")
+        return self
+
+    @model_validator(mode="after")
+    def reject_stop_without_command(self) -> Self:
+        if self.stop_seconds_after_finished is not None and self.command is None:
+            raise ValueError("stop_seconds_after_finished needs a command")
         return self
 
 
