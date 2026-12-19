@@ -6,4 +6,4 @@ if [ -n "${LLM_LAB_ROUTER_BACKENDS:-}" ]; then
     llm-lab-router /etc/llm-lab-router.json &
 fi
 
-exec llm-lab-entrypoint "$@"
+exec "$@"

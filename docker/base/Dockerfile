@@ -36,8 +36,5 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv tool install "jupyterlab==${JUPYTERLAB_VERSION}" --with-executables-from jupyter-server \
  && rm -r /opt/uv-tools/jupyterlab/share/jupyter/kernels/python3
 
-COPY --chmod=755 docker/base/entrypoint.sh /usr/local/bin/llm-lab-entrypoint
-
 WORKDIR /workspace
-ENTRYPOINT ["llm-lab-entrypoint"]
 CMD ["bash"]

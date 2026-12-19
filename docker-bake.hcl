@@ -71,10 +71,8 @@ target "base" {
 
 target "router" {
   dockerfile = "docker/router/Dockerfile"
-  contexts = {
-    base = "target:base"
-  }
   args = {
+    CUDA_IMAGE     = CUDA_IMAGE
     RUSTUP_VERSION = RUSTUP_VERSION
     RUSTUP_SHA256  = RUSTUP_SHA256
   }
