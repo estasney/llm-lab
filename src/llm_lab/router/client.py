@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 from http import HTTPMethod
 from types import TracebackType
-from typing import Self, assert_never
+from typing import Self
 from urllib.parse import urljoin
 
 import httpx
@@ -19,8 +19,12 @@ class RouterClient:
         http_client: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/") + "/"
-        self.timeout = timeout
         self.http = httpx.Client() if http_client is None else http_client
+        match timeout:
+            case NotGiven():
+                pass
+            case _:
+                self.http.timeout = timeout
 
     def __enter__(self) -> Self:
         return self
@@ -40,15 +44,11 @@ class RouterClient:
         request_timeout: float | httpx.Timeout | NotGiven | None = NOT_GIVEN,
     ) -> httpx.Response:
         url = urljoin(self.base_url, path)
-        match request_timeout, self.timeout:
-            case NotGiven(), NotGiven():
+        match request_timeout:
+            case NotGiven():
                 response = self.http.request(method, url, params=params, json=json)
-            case NotGiven(), float() | int() | httpx.Timeout() | None as timeout:
-                response = self.http.request(method, url, params=params, json=json, timeout=timeout)
-            case float() | int() | httpx.Timeout() | None as timeout, _:
-                response = self.http.request(method, url, params=params, json=json, timeout=timeout)
             case _:
-                assert_never(request_timeout)
+                response = self.http.request(method, url, params=params, json=json, timeout=request_timeout)
         if response.is_success:
             return response
         try:
@@ -93,8 +93,12 @@ class AsyncRouterClient:
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/") + "/"
-        self.timeout = timeout
         self.http = httpx.AsyncClient() if http_client is None else http_client
+        match timeout:
+            case NotGiven():
+                pass
+            case _:
+                self.http.timeout = timeout
 
     async def __aenter__(self) -> Self:
         return self
@@ -114,15 +118,11 @@ class AsyncRouterClient:
         request_timeout: float | httpx.Timeout | NotGiven | None = NOT_GIVEN,
     ) -> httpx.Response:
         url = urljoin(self.base_url, path)
-        match request_timeout, self.timeout:
-            case NotGiven(), NotGiven():
+        match request_timeout:
+            case NotGiven():
                 response = await self.http.request(method, url, params=params, json=json)
-            case NotGiven(), float() | int() | httpx.Timeout() | None as timeout:
-                response = await self.http.request(method, url, params=params, json=json, timeout=timeout)
-            case float() | int() | httpx.Timeout() | None as timeout, _:
-                response = await self.http.request(method, url, params=params, json=json, timeout=timeout)
             case _:
-                assert_never(request_timeout)
+                response = await self.http.request(method, url, params=params, json=json, timeout=request_timeout)
         if response.is_success:
             return response
         try:
