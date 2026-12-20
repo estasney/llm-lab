@@ -6,7 +6,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from llm_lab.router import RouterClient, RunningStatus, StoppedStatus
+from llm_lab.router.client import RouterClient
+from llm_lab.router.models import RunningStatus, StoppedStatus
 
 
 @dataclass
