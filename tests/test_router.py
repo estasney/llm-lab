@@ -2,7 +2,7 @@ import asyncio
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import override
@@ -86,10 +86,19 @@ def serve(router: FakeRouter) -> ThreadingHTTPServer:
     return server
 
 
-@dataclass
-class RouterSetup:
-    router: FakeRouter
-    base_url: str
+@pytest.fixture
+def serve_router() -> Iterator[Callable[[FakeRouter], str]]:
+    servers: list[ThreadingHTTPServer] = []
+
+    def start(router: FakeRouter) -> str:
+        server = serve(router)
+        servers.append(server)
+        return f"http://127.0.0.1:{server.server_port}/"
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
 
 
 @pytest.fixture(
@@ -99,84 +108,93 @@ class RouterSetup:
         pytest.param(["a", "b", "c"], id="three-models"),
     ]
 )
-def setup(request: pytest.FixtureRequest) -> Iterator[RouterSetup]:
-    router = FakeRouter(models=request.param)
-    server = serve(router)
-    yield RouterSetup(router, f"http://127.0.0.1:{server.server_port}/")
-    server.shutdown()
-    server.server_close()
+def router(request: pytest.FixtureRequest) -> FakeRouter:
+    return FakeRouter(models=request.param)
 
 
-def test_list_models_parses_each_router_entry(setup: RouterSetup) -> None:
+@pytest.fixture
+def one_model_router() -> FakeRouter:
+    return FakeRouter(models=["small"])
+
+
+def test_list_models_parses_each_router_entry(router: FakeRouter, serve_router: Callable[[FakeRouter], str]) -> None:
     """
     Arrange: a router with its first model loaded.
     Act: list the models.
     Assert: each listed model is the parsed router entry, in router order.
     """
-    setup.router.loaded.add(setup.router.models[0])
+    router.loaded.add(router.models[0])
 
-    models = RouterClient(base_url=setup.base_url).list_models()
+    models = RouterClient(base_url=serve_router(router)).list_models()
 
-    assert models == [RouterModel.model_validate(setup.router.entry(model)) for model in setup.router.models]
+    assert models == [RouterModel.model_validate(router.entry(model)) for model in router.models]
 
 
-def test_load_and_unload_change_the_router_state(setup: RouterSetup) -> None:
+def test_load_and_unload_change_the_router_state(router: FakeRouter, serve_router: Callable[[FakeRouter], str]) -> None:
     """
     Arrange: a router with no loaded model.
     Act: load each model without a wait, then unload each model with a wait.
     Assert: each load left the model loaded, and only the unloads asked to wait.
     """
-    client = RouterClient(base_url=setup.base_url)
+    client = RouterClient(base_url=serve_router(router))
 
-    for model in setup.router.models:
+    for model in router.models:
         client.load_model(model)
-    loaded = set(setup.router.loaded)
-    for model in setup.router.models:
+    loaded = set(router.loaded)
+    for model in router.models:
         client.unload_model_and_wait(model)
 
-    assert loaded == set(setup.router.models)
-    assert setup.router.loaded == set()
-    assert setup.router.waited == setup.router.models
+    assert loaded == set(router.models)
+    assert router.loaded == set()
+    assert router.waited == router.models
 
 
-def test_async_client_changes_the_router_state(setup: RouterSetup) -> None:
+def test_async_client_changes_the_router_state(router: FakeRouter, serve_router: Callable[[FakeRouter], str]) -> None:
     """
     Arrange: a router with no loaded model.
     Act: with the async client, check health, load each model with a wait, unload each model, and list the models.
     Assert: each load asked to wait, and each listed model is the parsed router entry.
     """
-    client = AsyncRouterClient(base_url=setup.base_url)
+    client = AsyncRouterClient(base_url=serve_router(router))
 
     async def run() -> list[RouterModel]:
         await client.check_health()
-        for model in setup.router.models:
+        for model in router.models:
             await client.load_model_and_wait(model)
-        for model in setup.router.models:
+        for model in router.models:
             await client.unload_model(model)
         return await client.list_models()
 
     models = asyncio.run(run())
 
-    assert setup.router.waited == setup.router.models
-    assert models == [RouterModel.model_validate(setup.router.entry(model)) for model in setup.router.models]
+    assert router.waited == router.models
+    assert models == [RouterModel.model_validate(router.entry(model)) for model in router.models]
 
 
-@pytest.mark.parametrize("timeout", [pytest.param(0.05, id="50ms"), pytest.param(0.1, id="100ms")])
-def test_client_timeout_applies_to_each_request_without_a_wait(setup: RouterSetup, timeout: float) -> None:
+@pytest.mark.parametrize(
+    ("timeout", "load_seconds"),
+    [
+        pytest.param(0.01, 0.03, id="10ms-timeout-30ms-load"),
+        pytest.param(0.02, 0.05, id="20ms-timeout-50ms-load"),
+    ],
+)
+def test_client_timeout_applies_to_each_request_without_a_wait(
+    one_model_router: FakeRouter, serve_router: Callable[[FakeRouter], str], timeout: float, load_seconds: float
+) -> None:
     """
     Arrange: a router whose load takes longer than the client timeout.
     Act: load the model without a wait, and load it with a wait.
     Assert: the load without a wait times out, and the load with a wait completes.
     """
-    model = setup.router.models[0]
-    setup.router.load_seconds = timeout * 4
-    client = RouterClient(base_url=setup.base_url, timeout=timeout)
+    model = one_model_router.models[0]
+    one_model_router.load_seconds = load_seconds
+    client = RouterClient(base_url=serve_router(one_model_router), timeout=timeout)
 
     with pytest.raises(httpx.ReadTimeout):
         client.load_model(model)
     client.load_model_and_wait(model)
 
-    assert setup.router.waited == [model]
+    assert one_model_router.waited == [model]
 
 
 @pytest.mark.parametrize(
@@ -187,14 +205,16 @@ def test_client_timeout_applies_to_each_request_without_a_wait(setup: RouterSetu
         pytest.param("small", 503, id="stopping"),
     ],
 )
-def test_router_error_has_the_router_message_and_status(setup: RouterSetup, model: str, status: int) -> None:
+def test_router_error_has_the_router_message_and_status(
+    one_model_router: FakeRouter, serve_router: Callable[[FakeRouter], str], model: str, status: int
+) -> None:
     """
     Arrange: a router that refuses the model with the status.
     Act: load the model.
     Assert: the error has the status and the message of the router error body.
     """
-    setup.router.refusals[model] = status
-    client = RouterClient(base_url=setup.base_url)
+    one_model_router.refusals[model] = status
+    client = RouterClient(base_url=serve_router(one_model_router))
 
     with pytest.raises(httpx.HTTPStatusError) as caught:
         client.load_model(model)
@@ -204,14 +224,16 @@ def test_router_error_has_the_router_message_and_status(setup: RouterSetup, mode
 
 
 @pytest.mark.parametrize("status", [pytest.param(500, id="server-error"), pytest.param(502, id="bad-gateway")])
-def test_response_without_a_router_error_body_raises_the_httpx_error(setup: RouterSetup, status: int) -> None:
+def test_response_without_a_router_error_body_raises_the_httpx_error(
+    one_model_router: FakeRouter, serve_router: Callable[[FakeRouter], str], status: int
+) -> None:
     """
     Arrange: a router that answers an unknown route with the status and a text body.
     Act: check health under a base URL that the router does not know.
     Assert: the error is the httpx status error for the status.
     """
-    setup.router.unknown_route_status = status
-    client = RouterClient(base_url=f"{setup.base_url}{setup.router.models[0]}/")
+    one_model_router.unknown_route_status = status
+    client = RouterClient(base_url=f"{serve_router(one_model_router)}{one_model_router.models[0]}/")
 
     with pytest.raises(httpx.HTTPStatusError) as caught:
         client.check_health()
