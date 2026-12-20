@@ -1,5 +1,6 @@
+from collections.abc import Mapping
 from types import TracebackType
-from typing import Self
+from typing import Literal, Self
 
 import httpx
 from pydantic import ValidationError
@@ -32,7 +33,13 @@ class RouterClient:
         self.http.close()
 
     def _request(
-        self, method: str, path: str, *, params: dict[str, bool] | None = None, json: object = None, wait: bool = False
+        self,
+        method: Literal["GET", "POST"],
+        path: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        json: object = None,
+        wait: bool = False,
     ) -> httpx.Response:
         # The router limits a wait with its own load and stop timeouts.
         response = self.http.request(
@@ -57,13 +64,13 @@ class RouterClient:
         self._request("POST", "/models/load", json={"model": model})
 
     def load_model_and_wait(self, model: str) -> None:
-        self._request("POST", "/models/load", params={"wait": True}, json={"model": model}, wait=True)
+        self._request("POST", "/models/load", params={"wait": "true"}, json={"model": model}, wait=True)
 
     def unload_model(self, model: str) -> None:
         self._request("POST", "/models/unload", json={"model": model})
 
     def unload_model_and_wait(self, model: str) -> None:
-        self._request("POST", "/models/unload", params={"wait": True}, json={"model": model}, wait=True)
+        self._request("POST", "/models/unload", params={"wait": "true"}, json={"model": model}, wait=True)
 
 
 class AsyncRouterClient:
@@ -91,7 +98,13 @@ class AsyncRouterClient:
         await self.http.aclose()
 
     async def _request(
-        self, method: str, path: str, *, params: dict[str, bool] | None = None, json: object = None, wait: bool = False
+        self,
+        method: Literal["GET", "POST"],
+        path: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        json: object = None,
+        wait: bool = False,
     ) -> httpx.Response:
         # The router limits a wait with its own load and stop timeouts.
         response = await self.http.request(
@@ -116,10 +129,10 @@ class AsyncRouterClient:
         await self._request("POST", "/models/load", json={"model": model})
 
     async def load_model_and_wait(self, model: str) -> None:
-        await self._request("POST", "/models/load", params={"wait": True}, json={"model": model}, wait=True)
+        await self._request("POST", "/models/load", params={"wait": "true"}, json={"model": model}, wait=True)
 
     async def unload_model(self, model: str) -> None:
         await self._request("POST", "/models/unload", json={"model": model})
 
     async def unload_model_and_wait(self, model: str) -> None:
-        await self._request("POST", "/models/unload", params={"wait": True}, json={"model": model}, wait=True)
+        await self._request("POST", "/models/unload", params={"wait": "true"}, json={"model": model}, wait=True)
