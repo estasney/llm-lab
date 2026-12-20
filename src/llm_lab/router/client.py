@@ -45,34 +45,27 @@ class RouterClient:
     ) -> None:
         self.close()
 
+    def request(
+        self, method: str, path: str, *, params: dict[str, bool] | None = None, json: object = None, wait: bool = False
+    ) -> httpx.Response:
+        # The router limits a wait with its own load and stop timeouts.
+        response = self.http.request(
+            method, f"{self.base_url}{path}", params=params, json=json, timeout=None if wait else self.timeout
+        )
+        raise_for_failure(response)
+        return response
+
     def check_health(self) -> None:
-        raise_for_failure(self.http.get(f"{self.base_url}/health", timeout=self.timeout))
+        self.request("GET", "/health")
 
     def list_models(self) -> list[RouterModel]:
-        response = self.http.get(f"{self.base_url}/models", timeout=self.timeout)
-        raise_for_failure(response)
-        return ModelList.model_validate_json(response.content).data
+        return ModelList.model_validate_json(self.request("GET", "/models").content).data
 
     def load_model(self, model: str, *, wait: bool) -> None:
-        # The router limits a wait with its own load and stop timeouts.
-        raise_for_failure(
-            self.http.post(
-                f"{self.base_url}/models/load",
-                params={"wait": wait},
-                json={"model": model},
-                timeout=None if wait else self.timeout,
-            )
-        )
+        self.request("POST", "/models/load", params={"wait": wait}, json={"model": model}, wait=wait)
 
     def unload_model(self, model: str, *, wait: bool) -> None:
-        raise_for_failure(
-            self.http.post(
-                f"{self.base_url}/models/unload",
-                params={"wait": wait},
-                json={"model": model},
-                timeout=None if wait else self.timeout,
-            )
-        )
+        self.request("POST", "/models/unload", params={"wait": wait}, json={"model": model}, wait=wait)
 
 
 class AsyncRouterClient:
@@ -102,31 +95,24 @@ class AsyncRouterClient:
     ) -> None:
         await self.close()
 
+    async def request(
+        self, method: str, path: str, *, params: dict[str, bool] | None = None, json: object = None, wait: bool = False
+    ) -> httpx.Response:
+        # The router limits a wait with its own load and stop timeouts.
+        response = await self.http.request(
+            method, f"{self.base_url}{path}", params=params, json=json, timeout=None if wait else self.timeout
+        )
+        raise_for_failure(response)
+        return response
+
     async def check_health(self) -> None:
-        raise_for_failure(await self.http.get(f"{self.base_url}/health", timeout=self.timeout))
+        await self.request("GET", "/health")
 
     async def list_models(self) -> list[RouterModel]:
-        response = await self.http.get(f"{self.base_url}/models", timeout=self.timeout)
-        raise_for_failure(response)
-        return ModelList.model_validate_json(response.content).data
+        return ModelList.model_validate_json((await self.request("GET", "/models")).content).data
 
     async def load_model(self, model: str, *, wait: bool) -> None:
-        # The router limits a wait with its own load and stop timeouts.
-        raise_for_failure(
-            await self.http.post(
-                f"{self.base_url}/models/load",
-                params={"wait": wait},
-                json={"model": model},
-                timeout=None if wait else self.timeout,
-            )
-        )
+        await self.request("POST", "/models/load", params={"wait": wait}, json={"model": model}, wait=wait)
 
     async def unload_model(self, model: str, *, wait: bool) -> None:
-        raise_for_failure(
-            await self.http.post(
-                f"{self.base_url}/models/unload",
-                params={"wait": wait},
-                json={"model": model},
-                timeout=None if wait else self.timeout,
-            )
-        )
+        await self.request("POST", "/models/unload", params={"wait": wait}, json={"model": model}, wait=wait)
