@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from llm_lab.router.client import RouterClient
+from llm_lab.router.client import AsyncRouterClient, RouterClient
 from llm_lab.router.models import RunningStatus, StoppedStatus
 
 
@@ -55,18 +55,18 @@ class FakeRouter:
 class RouterSetup:
     router: FakeRouter
     client: RouterClient
+    async_client: AsyncRouterClient
 
 
 @pytest.fixture
 def setup() -> RouterSetup:
     router = FakeRouter()
     transport = httpx.MockTransport(router.handle)
-    client = RouterClient(
-        "http://router:8000/",
-        httpx.Client(transport=transport),
-        httpx.AsyncClient(transport=transport),
+    return RouterSetup(
+        router,
+        RouterClient(base_url="http://router:8000/", http_client=httpx.Client(transport=transport)),
+        AsyncRouterClient(base_url="http://router:8000/", http_client=httpx.AsyncClient(transport=transport)),
     )
-    return RouterSetup(router, client)
 
 
 def test_load_model_changes_the_listed_status(setup: RouterSetup) -> None:
@@ -85,18 +85,19 @@ def test_load_model_changes_the_listed_status(setup: RouterSetup) -> None:
     }
 
 
-def test_async_methods_reach_the_same_routes(setup: RouterSetup) -> None:
+def test_async_client_reaches_the_same_routes(setup: RouterSetup) -> None:
     """
     Arrange: a router with no loaded model.
-    Act: check health, load and unload `large`, and list the models with the async methods.
+    Act: check health, load and unload `large`, and list the models with the async client.
     Assert: `large` is stopped, and each request went to its route.
     """
 
     async def run() -> list[str]:
-        await setup.client.acheck_health()
-        await setup.client.aload_model("large", wait=False)
-        await setup.client.aunload_model("large", wait=True)
-        return [model.status.value for model in await setup.client.alist_models()]
+        async with setup.async_client as client:
+            await client.check_health()
+            await client.load_model("large", wait=False)
+            await client.unload_model("large", wait=True)
+            return [model.status.value for model in await client.list_models()]
 
     assert asyncio.run(run()) == ["unloaded", "unloaded"]
     assert [(request.method, str(request.url)) for request in setup.router.requests] == [
@@ -107,18 +108,26 @@ def test_async_methods_reach_the_same_routes(setup: RouterSetup) -> None:
     ]
 
 
-def test_wait_removes_the_client_timeout(setup: RouterSetup) -> None:
+def test_timeout_applies_to_each_request_without_a_wait() -> None:
     """
-    Arrange: a router.
-    Act: load a model with and without a wait.
-    Assert: only the request with a wait has no timeout.
+    Arrange: a client with a timeout of 30 seconds, and a client without a timeout argument.
+    Act: load a model with and without a wait on each client.
+    Assert: a wait has no timeout, the given timeout applies, and the httpx default applies without a timeout argument.
     """
-    setup.client.load_model("small", wait=True)
-    setup.client.load_model("small", wait=False)
+    router = FakeRouter()
+    transport = httpx.MockTransport(router.handle)
+    given = RouterClient(base_url="http://router:8000", timeout=30, http_client=httpx.Client(transport=transport))
+    default = RouterClient(base_url="http://router:8000", http_client=httpx.Client(transport=transport))
 
-    timeouts = [request.extensions["timeout"] for request in setup.router.requests]
+    given.load_model("small", wait=True)
+    given.load_model("small", wait=False)
+    default.load_model("small", wait=False)
 
-    assert timeouts == [httpx.Timeout(None).as_dict(), httpx.Timeout(5).as_dict()]
+    assert [request.extensions["timeout"] for request in router.requests] == [
+        httpx.Timeout(None).as_dict(),
+        httpx.Timeout(30).as_dict(),
+        httpx.Timeout(5).as_dict(),
+    ]
 
 
 def test_router_error_message_is_the_error_message(setup: RouterSetup) -> None:
@@ -140,9 +149,9 @@ def test_response_without_a_router_error_body_raises_the_httpx_error() -> None:
     Assert: the error is the httpx status error.
     """
     transport = httpx.MockTransport(lambda request: httpx.Response(502, text="bad gateway"))
-    client = RouterClient(
-        "http://router:8000", httpx.Client(transport=transport), httpx.AsyncClient(transport=transport)
-    )
 
-    with pytest.raises(httpx.HTTPStatusError, match="502 Bad Gateway"):
+    with (
+        RouterClient(base_url="http://router:8000", http_client=httpx.Client(transport=transport)) as client,
+        pytest.raises(httpx.HTTPStatusError, match="502 Bad Gateway"),
+    ):
         client.check_health()

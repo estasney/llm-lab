@@ -182,7 +182,7 @@ Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `larg
 - `POST /models/load` and `POST /models/unload` with the body `{"model": "<name>"}`. `?wait=true` waits for the result.
 - `?autoload=true` or `?autoload=false` replaces the autoload setting for one request.
 
-`llm_lab.router.client.RouterClient` sends the commands of the router from Python. Each method has an async form with the prefix `a`.
+`llm_lab.router.client.RouterClient` sends the commands of the router from Python. `AsyncRouterClient` has the same methods as coroutines.
 
 ## Setup
 
