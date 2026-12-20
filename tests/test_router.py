@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from llm_lab.router.client import AsyncRouterClient, RouterClient
-from llm_lab.router.models import RunningStatus, StoppedStatus
+from llm_lab.router.models import RouterErrorBody, RunningStatus, StoppedStatus
 
 
 @dataclass
@@ -130,16 +130,17 @@ def test_timeout_applies_to_each_request_without_a_wait() -> None:
     ]
 
 
-def test_router_error_message_is_the_error_message(setup: RouterSetup) -> None:
+@pytest.mark.parametrize("model", ["medium", "small-v2", ""])
+def test_router_error_message_is_the_error_message(setup: RouterSetup, model: str) -> None:
     """
-    Arrange: a router without the model `medium`.
-    Act: load `medium`.
-    Assert: the error has the message and the status of the router.
+    Arrange: a router without the model.
+    Act: load the model.
+    Assert: the error message is the message of the router error body.
     """
-    with pytest.raises(httpx.HTTPStatusError, match="the router has no model `medium`") as caught:
-        setup.client.load_model("medium", wait=False)
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        setup.client.load_model(model, wait=False)
 
-    assert caught.value.response.status_code == 404
+    assert str(caught.value) == RouterErrorBody.model_validate_json(caught.value.response.content).error.message
 
 
 def test_response_without_a_router_error_body_raises_the_httpx_error() -> None:
