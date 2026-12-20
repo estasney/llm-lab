@@ -45,7 +45,7 @@ class RouterClient:
     ) -> None:
         self.close()
 
-    def request(
+    def _request(
         self, method: str, path: str, *, params: dict[str, bool] | None = None, json: object = None, wait: bool = False
     ) -> httpx.Response:
         # The router limits a wait with its own load and stop timeouts.
@@ -56,16 +56,16 @@ class RouterClient:
         return response
 
     def check_health(self) -> None:
-        self.request("GET", "/health")
+        self._request("GET", "/health")
 
     def list_models(self) -> list[RouterModel]:
-        return ModelList.model_validate_json(self.request("GET", "/models").content).data
+        return ModelList.model_validate_json(self._request("GET", "/models").content).data
 
     def load_model(self, model: str, *, wait: bool) -> None:
-        self.request("POST", "/models/load", params={"wait": wait}, json={"model": model}, wait=wait)
+        self._request("POST", "/models/load", params={"wait": wait}, json={"model": model}, wait=wait)
 
     def unload_model(self, model: str, *, wait: bool) -> None:
-        self.request("POST", "/models/unload", params={"wait": wait}, json={"model": model}, wait=wait)
+        self._request("POST", "/models/unload", params={"wait": wait}, json={"model": model}, wait=wait)
 
 
 class AsyncRouterClient:
@@ -95,7 +95,7 @@ class AsyncRouterClient:
     ) -> None:
         await self.close()
 
-    async def request(
+    async def _request(
         self, method: str, path: str, *, params: dict[str, bool] | None = None, json: object = None, wait: bool = False
     ) -> httpx.Response:
         # The router limits a wait with its own load and stop timeouts.
@@ -106,13 +106,13 @@ class AsyncRouterClient:
         return response
 
     async def check_health(self) -> None:
-        await self.request("GET", "/health")
+        await self._request("GET", "/health")
 
     async def list_models(self) -> list[RouterModel]:
-        return ModelList.model_validate_json((await self.request("GET", "/models")).content).data
+        return ModelList.model_validate_json((await self._request("GET", "/models")).content).data
 
     async def load_model(self, model: str, *, wait: bool) -> None:
-        await self.request("POST", "/models/load", params={"wait": wait}, json={"model": model}, wait=wait)
+        await self._request("POST", "/models/load", params={"wait": wait}, json={"model": model}, wait=wait)
 
     async def unload_model(self, model: str, *, wait: bool) -> None:
-        await self.request("POST", "/models/unload", params={"wait": wait}, json={"model": model}, wait=wait)
+        await self._request("POST", "/models/unload", params={"wait": wait}, json={"model": model}, wait=wait)
