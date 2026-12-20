@@ -14,15 +14,9 @@ class RouterClient:
         *,
         base_url: str,
         timeout: float | httpx.Timeout | NotGiven | None = NOT_GIVEN,
-        http_client: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/") + "/"
-        self.http = httpx.Client() if http_client is None else http_client
-        match timeout:
-            case NotGiven():
-                pass
-            case _:
-                self.http.timeout = timeout
+        self.timeout = timeout
 
     def _request(
         self,
@@ -34,11 +28,17 @@ class RouterClient:
         request_timeout: float | httpx.Timeout | NotGiven | None = NOT_GIVEN,
     ) -> httpx.Response:
         url = urljoin(self.base_url, path)
-        match request_timeout:
+        match self.timeout:
             case NotGiven():
-                response = self.http.request(method, url, params=params, json=json)
+                http = httpx.Client()
             case _:
-                response = self.http.request(method, url, params=params, json=json, timeout=request_timeout)
+                http = httpx.Client(timeout=self.timeout)
+        with http:
+            match request_timeout:
+                case NotGiven():
+                    response = http.request(method, url, params=params, json=json)
+                case _:
+                    response = http.request(method, url, params=params, json=json, timeout=request_timeout)
         if response.is_success:
             return response
         try:
@@ -80,15 +80,9 @@ class AsyncRouterClient:
         *,
         base_url: str,
         timeout: float | httpx.Timeout | NotGiven | None = NOT_GIVEN,
-        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/") + "/"
-        self.http = httpx.AsyncClient() if http_client is None else http_client
-        match timeout:
-            case NotGiven():
-                pass
-            case _:
-                self.http.timeout = timeout
+        self.timeout = timeout
 
     async def _request(
         self,
@@ -100,11 +94,17 @@ class AsyncRouterClient:
         request_timeout: float | httpx.Timeout | NotGiven | None = NOT_GIVEN,
     ) -> httpx.Response:
         url = urljoin(self.base_url, path)
-        match request_timeout:
+        match self.timeout:
             case NotGiven():
-                response = await self.http.request(method, url, params=params, json=json)
+                http = httpx.AsyncClient()
             case _:
-                response = await self.http.request(method, url, params=params, json=json, timeout=request_timeout)
+                http = httpx.AsyncClient(timeout=self.timeout)
+        async with http:
+            match request_timeout:
+                case NotGiven():
+                    response = await http.request(method, url, params=params, json=json)
+                case _:
+                    response = await http.request(method, url, params=params, json=json, timeout=request_timeout)
         if response.is_success:
             return response
         try:
