@@ -4,18 +4,7 @@ from typing import Literal, Self, assert_never
 import httpx
 from pydantic import ValidationError
 
-from llm_lab.router.models import ModelList, RouterErrorBody, RouterModel
-
-
-class NotGiven:
-    def __bool__(self) -> Literal[False]:
-        return False
-
-    def __repr__(self) -> str:
-        return "NOT_GIVEN"
-
-
-NOT_GIVEN = NotGiven()
+from llm_lab.router.models import NOT_GIVEN, ModelList, NotGiven, RouterErrorBody, RouterModel
 
 
 class RouterRequests:
