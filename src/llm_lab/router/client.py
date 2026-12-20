@@ -58,9 +58,9 @@ class RouterClient:
         self._request(HTTPMethod.GET, "/health", request_timeout=self.timeout)
 
     def list_models(self) -> list[RouterModel]:
-        return ModelList.model_validate_json(
-            self._request(HTTPMethod.GET, "/models", request_timeout=self.timeout).content
-        ).data
+        response = self._request(HTTPMethod.GET, "/models", request_timeout=self.timeout)
+        model_list = ModelList.model_validate_json(response.content)
+        return model_list.data
 
     def load_model(self, model: str) -> None:
         self._request(HTTPMethod.POST, "/models/load", json={"model": model}, request_timeout=self.timeout)
@@ -129,9 +129,9 @@ class AsyncRouterClient:
         await self._request(HTTPMethod.GET, "/health", request_timeout=self.timeout)
 
     async def list_models(self) -> list[RouterModel]:
-        return ModelList.model_validate_json(
-            (await self._request(HTTPMethod.GET, "/models", request_timeout=self.timeout)).content
-        ).data
+        response = await self._request(HTTPMethod.GET, "/models", request_timeout=self.timeout)
+        model_list = ModelList.model_validate_json(response.content)
+        return model_list.data
 
     async def load_model(self, model: str) -> None:
         await self._request(HTTPMethod.POST, "/models/load", json={"model": model}, request_timeout=self.timeout)
