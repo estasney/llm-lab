@@ -13,6 +13,7 @@ from llm_lab.router.models import RouterErrorBody, RunningStatus, StoppedStatus
 @dataclass
 class FakeRouter:
     loaded: set[str] = field(default_factory=set)
+    refusals: dict[str, int] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -24,16 +25,11 @@ class FakeRouter:
                 return httpx.Response(200, json={"object": "list", "data": [self.entry("small"), self.entry("large")]})
             case "POST", "/models/load" | "/models/unload" as path:
                 model = json.loads(request.content)["model"]
-                if model not in {"small", "large"}:
+                if model in self.refusals:
+                    status = self.refusals[model]
                     return httpx.Response(
-                        404,
-                        json={
-                            "error": {
-                                "message": f"the router has no model `{model}`",
-                                "type": "not_found_error",
-                                "code": 404,
-                            }
-                        },
+                        status,
+                        json={"error": {"message": f"refused `{model}`", "type": "refusal", "code": status}},
                     )
                 if path == "/models/load":
                     self.loaded.add(model)
@@ -130,16 +126,19 @@ def test_timeout_applies_to_each_request_without_a_wait() -> None:
     ]
 
 
-@pytest.mark.parametrize("model", ["medium", "small-v2", ""])
-def test_router_error_message_is_the_error_message(setup: RouterSetup, model: str) -> None:
+@pytest.mark.parametrize(("model", "status"), [("medium", 404), ("large", 409), ("small", 503)])
+def test_router_error_has_the_router_message_and_status(setup: RouterSetup, model: str, status: int) -> None:
     """
-    Arrange: a router without the model.
+    Arrange: a router that refuses the model with the status.
     Act: load the model.
-    Assert: the error message is the message of the router error body.
+    Assert: the error has the status and the message of the router error body.
     """
+    setup.router.refusals[model] = status
+
     with pytest.raises(httpx.HTTPStatusError) as caught:
         setup.client.load_model(model, wait=False)
 
+    assert caught.value.response.status_code == status
     assert str(caught.value) == RouterErrorBody.model_validate_json(caught.value.response.content).error.message
 
 
