@@ -58,11 +58,17 @@ class RouterClient:
     def list_models(self) -> list[RouterModel]:
         return ModelList.model_validate_json(self._request("GET", "/models").content).data
 
-    def load_model(self, model: str, *, wait: bool) -> None:
-        self._request("POST", "/models/load", params={"wait": wait}, json={"model": model}, wait=wait)
+    def load_model(self, model: str) -> None:
+        self._request("POST", "/models/load", json={"model": model})
 
-    def unload_model(self, model: str, *, wait: bool) -> None:
-        self._request("POST", "/models/unload", params={"wait": wait}, json={"model": model}, wait=wait)
+    def load_model_and_wait(self, model: str) -> None:
+        self._request("POST", "/models/load", params={"wait": True}, json={"model": model}, wait=True)
+
+    def unload_model(self, model: str) -> None:
+        self._request("POST", "/models/unload", json={"model": model})
+
+    def unload_model_and_wait(self, model: str) -> None:
+        self._request("POST", "/models/unload", params={"wait": True}, json={"model": model}, wait=True)
 
 
 class AsyncRouterClient:
@@ -105,8 +111,14 @@ class AsyncRouterClient:
     async def list_models(self) -> list[RouterModel]:
         return ModelList.model_validate_json((await self._request("GET", "/models")).content).data
 
-    async def load_model(self, model: str, *, wait: bool) -> None:
-        await self._request("POST", "/models/load", params={"wait": wait}, json={"model": model}, wait=wait)
+    async def load_model(self, model: str) -> None:
+        await self._request("POST", "/models/load", json={"model": model})
 
-    async def unload_model(self, model: str, *, wait: bool) -> None:
-        await self._request("POST", "/models/unload", params={"wait": wait}, json={"model": model}, wait=wait)
+    async def load_model_and_wait(self, model: str) -> None:
+        await self._request("POST", "/models/load", params={"wait": True}, json={"model": model}, wait=True)
+
+    async def unload_model(self, model: str) -> None:
+        await self._request("POST", "/models/unload", json={"model": model})
+
+    async def unload_model_and_wait(self, model: str) -> None:
+        await self._request("POST", "/models/unload", params={"wait": True}, json={"model": model}, wait=True)

@@ -71,7 +71,7 @@ def test_load_model_changes_the_listed_status(setup: RouterSetup) -> None:
     Act: load `small` and list the models.
     Assert: `small` is loaded with a socket, and `large` is stopped.
     """
-    setup.client.load_model("small", wait=True)
+    setup.client.load_model_and_wait("small")
 
     models = {model.id: model.status for model in setup.client.list_models()}
 
@@ -91,14 +91,14 @@ def test_async_client_reaches_the_same_routes(setup: RouterSetup) -> None:
     async def run() -> list[str]:
         async with setup.async_client as client:
             await client.check_health()
-            await client.load_model("large", wait=False)
-            await client.unload_model("large", wait=True)
+            await client.load_model("large")
+            await client.unload_model_and_wait("large")
             return [model.status.value for model in await client.list_models()]
 
     assert asyncio.run(run()) == ["unloaded", "unloaded"]
     assert [(request.method, str(request.url)) for request in setup.router.requests] == [
         ("GET", "http://router:8000/health"),
-        ("POST", "http://router:8000/models/load?wait=false"),
+        ("POST", "http://router:8000/models/load"),
         ("POST", "http://router:8000/models/unload?wait=true"),
         ("GET", "http://router:8000/models"),
     ]
@@ -115,9 +115,9 @@ def test_timeout_applies_to_each_request_without_a_wait() -> None:
     given = RouterClient(base_url="http://router:8000", timeout=30, http_client=httpx.Client(transport=transport))
     default = RouterClient(base_url="http://router:8000", http_client=httpx.Client(transport=transport))
 
-    given.load_model("small", wait=True)
-    given.load_model("small", wait=False)
-    default.load_model("small", wait=False)
+    given.load_model_and_wait("small")
+    given.load_model("small")
+    default.load_model("small")
 
     assert [request.extensions["timeout"] for request in router.requests] == [
         httpx.Timeout(None).as_dict(),
@@ -136,7 +136,7 @@ def test_router_error_has_the_router_message_and_status(setup: RouterSetup, mode
     setup.router.refusals[model] = status
 
     with pytest.raises(httpx.HTTPStatusError) as caught:
-        setup.client.load_model(model, wait=False)
+        setup.client.load_model(model)
 
     assert caught.value.response.status_code == status
     assert str(caught.value) == RouterErrorBody.model_validate_json(caught.value.response.content).error.message
