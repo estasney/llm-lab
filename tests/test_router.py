@@ -89,11 +89,10 @@ def test_async_client_reaches_the_same_routes(setup: RouterSetup) -> None:
     """
 
     async def run() -> list[str]:
-        async with setup.async_client as client:
-            await client.check_health()
-            await client.load_model("large")
-            await client.unload_model_and_wait("large")
-            return [model.status.value for model in await client.list_models()]
+        await setup.async_client.check_health()
+        await setup.async_client.load_model("large")
+        await setup.async_client.unload_model_and_wait("large")
+        return [model.status.value for model in await setup.async_client.list_models()]
 
     assert asyncio.run(run()) == ["unloaded", "unloaded"]
     assert [(request.method, str(request.url)) for request in setup.router.requests] == [
@@ -150,8 +149,7 @@ def test_response_without_a_router_error_body_raises_the_httpx_error() -> None:
     """
     transport = httpx.MockTransport(lambda request: httpx.Response(502, text="bad gateway"))
 
-    with (
-        RouterClient(base_url="http://router:8000", http_client=httpx.Client(transport=transport)) as client,
-        pytest.raises(httpx.HTTPStatusError, match="502 Bad Gateway"),
-    ):
+    client = RouterClient(base_url="http://router:8000", http_client=httpx.Client(transport=transport))
+
+    with pytest.raises(httpx.HTTPStatusError, match="502 Bad Gateway"):
         client.check_health()

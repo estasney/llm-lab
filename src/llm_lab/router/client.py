@@ -1,7 +1,5 @@
 from collections.abc import Mapping
 from http import HTTPMethod
-from types import TracebackType
-from typing import Self
 from urllib.parse import urljoin
 
 import httpx
@@ -25,14 +23,6 @@ class RouterClient:
                 pass
             case _:
                 self.http.timeout = timeout
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self, error_type: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None
-    ) -> None:
-        self.http.close()
 
     def _request(
         self,
@@ -99,14 +89,6 @@ class AsyncRouterClient:
                 pass
             case _:
                 self.http.timeout = timeout
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(
-        self, error_type: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None
-    ) -> None:
-        await self.http.aclose()
 
     async def _request(
         self,
