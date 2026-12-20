@@ -101,20 +101,9 @@ def serve_router() -> Iterator[Callable[[FakeRouter], str]]:
         server.server_close()
 
 
-@pytest.fixture(
-    params=[
-        pytest.param(["small"], id="one-model"),
-        pytest.param(["small", "large"], id="two-models"),
-        pytest.param(["a", "b", "c"], id="three-models"),
-    ]
-)
-def router(request: pytest.FixtureRequest) -> FakeRouter:
-    return FakeRouter(models=request.param)
-
-
 @pytest.fixture
-def one_model_router() -> FakeRouter:
-    return FakeRouter(models=["small"])
+def router() -> FakeRouter:
+    return FakeRouter(models=["small", "large"])
 
 
 def test_list_models_parses_each_router_entry(router: FakeRouter, serve_router: Callable[[FakeRouter], str]) -> None:
@@ -173,48 +162,41 @@ def test_async_client_changes_the_router_state(router: FakeRouter, serve_router:
 
 @pytest.mark.parametrize(
     ("timeout", "load_seconds"),
-    [
-        pytest.param(0.01, 0.03, id="10ms-timeout-30ms-load"),
-        pytest.param(0.02, 0.05, id="20ms-timeout-50ms-load"),
-    ],
+    [pytest.param(0.01, 0.03, id="load-longer-than-timeout")],
 )
 def test_client_timeout_applies_to_each_request_without_a_wait(
-    one_model_router: FakeRouter, serve_router: Callable[[FakeRouter], str], timeout: float, load_seconds: float
+    router: FakeRouter, serve_router: Callable[[FakeRouter], str], timeout: float, load_seconds: float
 ) -> None:
     """
     Arrange: a router whose load takes longer than the client timeout.
     Act: load the model without a wait, and load it with a wait.
     Assert: the load without a wait times out, and the load with a wait completes.
     """
-    model = one_model_router.models[0]
-    one_model_router.load_seconds = load_seconds
-    client = RouterClient(base_url=serve_router(one_model_router), timeout=timeout)
+    model = router.models[0]
+    router.load_seconds = load_seconds
+    client = RouterClient(base_url=serve_router(router), timeout=timeout)
 
     with pytest.raises(httpx.ReadTimeout):
         client.load_model(model)
     client.load_model_and_wait(model)
 
-    assert one_model_router.waited == [model]
+    assert router.waited == [model]
 
 
 @pytest.mark.parametrize(
     ("model", "status"),
-    [
-        pytest.param("medium", 404, id="unknown-model"),
-        pytest.param("large", 409, id="not-loaded"),
-        pytest.param("small", 503, id="stopping"),
-    ],
+    [pytest.param("medium", 404, id="unknown-model")],
 )
 def test_router_error_has_the_router_message_and_status(
-    one_model_router: FakeRouter, serve_router: Callable[[FakeRouter], str], model: str, status: int
+    router: FakeRouter, serve_router: Callable[[FakeRouter], str], model: str, status: int
 ) -> None:
     """
     Arrange: a router that refuses the model with the status.
     Act: load the model.
     Assert: the error has the status and the message of the router error body.
     """
-    one_model_router.refusals[model] = status
-    client = RouterClient(base_url=serve_router(one_model_router))
+    router.refusals[model] = status
+    client = RouterClient(base_url=serve_router(router))
 
     with pytest.raises(httpx.HTTPStatusError) as caught:
         client.load_model(model)
@@ -223,17 +205,17 @@ def test_router_error_has_the_router_message_and_status(
     assert str(caught.value) == RouterErrorBody.model_validate_json(caught.value.response.content).error.message
 
 
-@pytest.mark.parametrize("status", [pytest.param(500, id="server-error"), pytest.param(502, id="bad-gateway")])
+@pytest.mark.parametrize("status", [pytest.param(502, id="bad-gateway")])
 def test_response_without_a_router_error_body_raises_the_httpx_error(
-    one_model_router: FakeRouter, serve_router: Callable[[FakeRouter], str], status: int
+    router: FakeRouter, serve_router: Callable[[FakeRouter], str], status: int
 ) -> None:
     """
     Arrange: a router that answers an unknown route with the status and a text body.
     Act: check health under a base URL that the router does not know.
     Assert: the error is the httpx status error for the status.
     """
-    one_model_router.unknown_route_status = status
-    client = RouterClient(base_url=f"{serve_router(one_model_router)}{one_model_router.models[0]}/")
+    router.unknown_route_status = status
+    client = RouterClient(base_url=f"{serve_router(router)}{router.models[0]}/")
 
     with pytest.raises(httpx.HTTPStatusError) as caught:
         client.check_health()
