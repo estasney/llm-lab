@@ -3,8 +3,13 @@ from typing import Annotated, Literal
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from llm_lab.settings import Settings
+
+class RouterSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="LLM_LAB_ROUTER_")
+
+    url: str = Field(default="http://127.0.0.1:8000", description="Address of `llm-lab-router`.")
 
 
 class StoppedStatus(BaseModel):
@@ -62,8 +67,8 @@ def build_change_request(url: str, change: Literal["load", "unload"], model: str
 
 
 class RouterClient:
-    def __init__(self, settings: Settings, http: httpx.Client, async_http: httpx.AsyncClient) -> None:
-        self.url = settings.router_url.rstrip("/")
+    def __init__(self, settings: RouterSettings, http: httpx.Client, async_http: httpx.AsyncClient) -> None:
+        self.url = settings.url.rstrip("/")
         self.http = http
         self.async_http = async_http
 

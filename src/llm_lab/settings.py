@@ -60,12 +60,6 @@ class Settings(BaseSettings):
         examples=["~/.local/state/llm-lab/access"],
     )
 
-    router_url: str = Field(
-        default="http://127.0.0.1:8000",
-        description="Address of `llm-lab-router`.",
-        examples=["http://127.0.0.1:8000"],
-    )
-
     @classmethod
     def settings_customise_sources(
         cls,
