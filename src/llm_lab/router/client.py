@@ -34,16 +34,13 @@ class RouterClient:
                 self.timeout = timeout
         self.http = httpx.Client() if http_client is None else http_client
 
-    def close(self) -> None:
-        self.http.close()
-
     def __enter__(self) -> Self:
         return self
 
     def __exit__(
         self, error_type: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None
     ) -> None:
-        self.close()
+        self.http.close()
 
     def _request(
         self, method: str, path: str, *, params: dict[str, bool] | None = None, json: object = None, wait: bool = False
@@ -84,16 +81,13 @@ class AsyncRouterClient:
                 self.timeout = timeout
         self.http = httpx.AsyncClient() if http_client is None else http_client
 
-    async def close(self) -> None:
-        await self.http.aclose()
-
     async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(
         self, error_type: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None
     ) -> None:
-        await self.close()
+        await self.http.aclose()
 
     async def _request(
         self, method: str, path: str, *, params: dict[str, bool] | None = None, json: object = None, wait: bool = False
