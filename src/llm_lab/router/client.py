@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from http import HTTPMethod
 from types import TracebackType
 from typing import Self
+from urllib.parse import urljoin
 
 import httpx
 from pydantic import ValidationError
@@ -17,7 +18,7 @@ class RouterClient:
         timeout: float | httpx.Timeout | NotGiven | None = NOT_GIVEN,
         http_client: httpx.Client | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = base_url.rstrip("/") + "/"
         self.timeout = timeout
         self.http = httpx.Client() if http_client is None else http_client
 
@@ -40,10 +41,10 @@ class RouterClient:
     ) -> httpx.Response:
         match request_timeout:
             case NotGiven():
-                response = self.http.request(method, f"{self.base_url}{path}", params=params, json=json)
+                response = self.http.request(method, urljoin(self.base_url, path), params=params, json=json)
             case _:
                 response = self.http.request(
-                    method, f"{self.base_url}{path}", params=params, json=json, timeout=request_timeout
+                    method, urljoin(self.base_url, path), params=params, json=json, timeout=request_timeout
                 )
         if response.is_success:
             return response
@@ -55,28 +56,28 @@ class RouterClient:
         raise httpx.HTTPStatusError(body.error.message, request=response.request, response=response)
 
     def check_health(self) -> None:
-        self._request(HTTPMethod.GET, "/health", request_timeout=self.timeout)
+        self._request(HTTPMethod.GET, "health", request_timeout=self.timeout)
 
     def list_models(self) -> list[RouterModel]:
-        response = self._request(HTTPMethod.GET, "/models", request_timeout=self.timeout)
+        response = self._request(HTTPMethod.GET, "models", request_timeout=self.timeout)
         model_list = ModelList.model_validate_json(response.content)
         return model_list.data
 
     def load_model(self, model: str) -> None:
-        self._request(HTTPMethod.POST, "/models/load", json={"model": model}, request_timeout=self.timeout)
+        self._request(HTTPMethod.POST, "models/load", json={"model": model}, request_timeout=self.timeout)
 
     def load_model_and_wait(self, model: str) -> None:
         # The router limits a wait with its own load and stop timeouts.
         self._request(
-            HTTPMethod.POST, "/models/load", params={"wait": "true"}, json={"model": model}, request_timeout=None
+            HTTPMethod.POST, "models/load", params={"wait": "true"}, json={"model": model}, request_timeout=None
         )
 
     def unload_model(self, model: str) -> None:
-        self._request(HTTPMethod.POST, "/models/unload", json={"model": model}, request_timeout=self.timeout)
+        self._request(HTTPMethod.POST, "models/unload", json={"model": model}, request_timeout=self.timeout)
 
     def unload_model_and_wait(self, model: str) -> None:
         self._request(
-            HTTPMethod.POST, "/models/unload", params={"wait": "true"}, json={"model": model}, request_timeout=None
+            HTTPMethod.POST, "models/unload", params={"wait": "true"}, json={"model": model}, request_timeout=None
         )
 
 
@@ -88,7 +89,7 @@ class AsyncRouterClient:
         timeout: float | httpx.Timeout | NotGiven | None = NOT_GIVEN,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = base_url.rstrip("/") + "/"
         self.timeout = timeout
         self.http = httpx.AsyncClient() if http_client is None else http_client
 
@@ -111,10 +112,10 @@ class AsyncRouterClient:
     ) -> httpx.Response:
         match request_timeout:
             case NotGiven():
-                response = await self.http.request(method, f"{self.base_url}{path}", params=params, json=json)
+                response = await self.http.request(method, urljoin(self.base_url, path), params=params, json=json)
             case _:
                 response = await self.http.request(
-                    method, f"{self.base_url}{path}", params=params, json=json, timeout=request_timeout
+                    method, urljoin(self.base_url, path), params=params, json=json, timeout=request_timeout
                 )
         if response.is_success:
             return response
@@ -126,26 +127,26 @@ class AsyncRouterClient:
         raise httpx.HTTPStatusError(body.error.message, request=response.request, response=response)
 
     async def check_health(self) -> None:
-        await self._request(HTTPMethod.GET, "/health", request_timeout=self.timeout)
+        await self._request(HTTPMethod.GET, "health", request_timeout=self.timeout)
 
     async def list_models(self) -> list[RouterModel]:
-        response = await self._request(HTTPMethod.GET, "/models", request_timeout=self.timeout)
+        response = await self._request(HTTPMethod.GET, "models", request_timeout=self.timeout)
         model_list = ModelList.model_validate_json(response.content)
         return model_list.data
 
     async def load_model(self, model: str) -> None:
-        await self._request(HTTPMethod.POST, "/models/load", json={"model": model}, request_timeout=self.timeout)
+        await self._request(HTTPMethod.POST, "models/load", json={"model": model}, request_timeout=self.timeout)
 
     async def load_model_and_wait(self, model: str) -> None:
         # The router limits a wait with its own load and stop timeouts.
         await self._request(
-            HTTPMethod.POST, "/models/load", params={"wait": "true"}, json={"model": model}, request_timeout=None
+            HTTPMethod.POST, "models/load", params={"wait": "true"}, json={"model": model}, request_timeout=None
         )
 
     async def unload_model(self, model: str) -> None:
-        await self._request(HTTPMethod.POST, "/models/unload", json={"model": model}, request_timeout=self.timeout)
+        await self._request(HTTPMethod.POST, "models/unload", json={"model": model}, request_timeout=self.timeout)
 
     async def unload_model_and_wait(self, model: str) -> None:
         await self._request(
-            HTTPMethod.POST, "/models/unload", params={"wait": "true"}, json={"model": model}, request_timeout=None
+            HTTPMethod.POST, "models/unload", params={"wait": "true"}, json={"model": model}, request_timeout=None
         )
