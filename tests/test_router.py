@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from llm_lab.router import RouterClient, RouterSettings, RunningStatus, StoppedStatus
+from llm_lab.router import RouterClient, RunningStatus, StoppedStatus
 
 
 @dataclass
@@ -61,7 +61,7 @@ def setup() -> RouterSetup:
     router = FakeRouter()
     transport = httpx.MockTransport(router.handle)
     client = RouterClient(
-        RouterSettings(url="http://router:8000/"),
+        "http://router:8000/",
         httpx.Client(transport=transport),
         httpx.AsyncClient(transport=transport),
     )
@@ -139,7 +139,9 @@ def test_response_without_a_router_error_body_raises_the_httpx_error() -> None:
     Assert: the error is the httpx status error.
     """
     transport = httpx.MockTransport(lambda request: httpx.Response(502, text="bad gateway"))
-    client = RouterClient(RouterSettings(), httpx.Client(transport=transport), httpx.AsyncClient(transport=transport))
+    client = RouterClient(
+        "http://router:8000", httpx.Client(transport=transport), httpx.AsyncClient(transport=transport)
+    )
 
     with pytest.raises(httpx.HTTPStatusError, match="502 Bad Gateway"):
         client.check_health()
