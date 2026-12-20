@@ -7,17 +7,6 @@ from pydantic import ValidationError
 from llm_lab.router.models import NOT_GIVEN, ModelList, NotGiven, RouterErrorBody, RouterModel
 
 
-def raise_for_failure(response: httpx.Response) -> None:
-    if response.is_success:
-        return
-    try:
-        body = RouterErrorBody.model_validate_json(response.content)
-    except ValidationError:
-        response.raise_for_status()
-        raise
-    raise httpx.HTTPStatusError(body.error.message, request=response.request, response=response)
-
-
 class RouterClient:
     def __init__(
         self,
@@ -49,8 +38,14 @@ class RouterClient:
         response = self.http.request(
             method, f"{self.base_url}{path}", params=params, json=json, timeout=None if wait else self.timeout
         )
-        raise_for_failure(response)
-        return response
+        if response.is_success:
+            return response
+        try:
+            body = RouterErrorBody.model_validate_json(response.content)
+        except ValidationError:
+            response.raise_for_status()
+            raise
+        raise httpx.HTTPStatusError(body.error.message, request=response.request, response=response)
 
     def check_health(self) -> None:
         self._request("GET", "/health")
@@ -102,8 +97,14 @@ class AsyncRouterClient:
         response = await self.http.request(
             method, f"{self.base_url}{path}", params=params, json=json, timeout=None if wait else self.timeout
         )
-        raise_for_failure(response)
-        return response
+        if response.is_success:
+            return response
+        try:
+            body = RouterErrorBody.model_validate_json(response.content)
+        except ValidationError:
+            response.raise_for_status()
+            raise
+        raise httpx.HTTPStatusError(body.error.message, request=response.request, response=response)
 
     async def check_health(self) -> None:
         await self._request("GET", "/health")
