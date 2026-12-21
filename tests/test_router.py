@@ -7,20 +7,22 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import override
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 
 from llm_lab.router.client import AsyncRouterClient, RouterClient
-from llm_lab.router.models import RouterErrorBody, RouterModel
+from llm_lab.router.models import FailedStatus, ModelDefinition, RouterErrorBody, RouterModel
 
 
 @dataclass
 class FakeRouter:
-    models: list[str]
-    loaded: set[str] = field(default_factory=set)
-    waited: list[str] = field(default_factory=list)
-    refusals: dict[str, int] = field(default_factory=dict)
+    definitions: dict[UUID, ModelDefinition]
+    loaded: set[UUID] = field(default_factory=set)
+    failed: set[UUID] = field(default_factory=set)
+    waited: list[UUID] = field(default_factory=list)
+    refusals: dict[UUID, int] = field(default_factory=dict)
     unknown_route_status: int = 502
     load_seconds: float = 0
 
@@ -30,29 +32,51 @@ class FakeRouter:
             case "GET", "/health":
                 return 200, {"status": "ok"}
             case "GET", "/models":
-                return 200, {"object": "list", "data": [self.entry(model) for model in self.models]}
+                return 200, {
+                    "object": "list",
+                    "data": [self.entry(definition_id) for definition_id in self.definitions],
+                }
+            case "POST", "/models":
+                definition_id = uuid4()
+                self.definitions[definition_id] = ModelDefinition.model_validate_json(body)
+                return 201, {"definition_id": str(definition_id)}
+            case "DELETE", path if path.startswith("/models/"):
+                del self.definitions[UUID(path.removeprefix("/models/"))]
+                return 200, {"success": True}
             case "POST", "/models/load" | "/models/unload" as route:
-                model = json.loads(body)["model"]
-                if model in self.refusals:
-                    status = self.refusals[model]
-                    return status, {"error": {"message": f"refused `{model}`", "type": "refusal", "code": status}}
+                definition_id = UUID(json.loads(body)["definition_id"])
+                if definition_id in self.refusals:
+                    status = self.refusals[definition_id]
+                    message = f"refused `{definition_id}`"
+                    return status, {"error": {"message": message, "type": "refusal", "code": status}}
                 if parse_qs(url.query).get("wait") == ["true"]:
-                    self.waited.append(model)
+                    self.waited.append(definition_id)
                 if route == "/models/load":
                     time.sleep(self.load_seconds)
-                    self.loaded.add(model)
+                    self.loaded.add(definition_id)
                 else:
-                    self.loaded.discard(model)
+                    self.loaded.discard(definition_id)
                 return 200, {"success": True}
             case _:
                 return self.unknown_route_status, f"no route {url.path}"
 
-    def entry(self, model: str) -> dict[str, object]:
-        if model in self.loaded:
-            status = {"value": "loaded", "args": ["vllm", "serve", model], "socket": f"/run/{model}.sock"}
+    def entry(self, definition_id: UUID) -> dict[str, object]:
+        definition = self.definitions[definition_id]
+        args = [*(definition.command or ["vllm", "serve"]), definition.source, *definition.arguments]
+        if definition_id in self.loaded:
+            status = {"value": "loaded", "args": args, "socket": f"/run/{definition_id}.sock"}
+        elif definition_id in self.failed:
+            last_stop = {"reason": "exited", "message": "the backend ended", "time": "2026-01-02T03:04:05Z"}
+            status = {"value": "failed", "args": args, "last_stop": last_stop}
         else:
-            status = {"value": "unloaded", "args": ["vllm", "serve", model]}
-        return {"id": model, "object": "model", "owned_by": "llm-lab-router", "status": status}
+            status = {"value": "unloaded", "args": args}
+        return {
+            "id": definition.name,
+            "object": "model",
+            "owned_by": "llm-lab-router",
+            "definition_id": str(definition_id),
+            "status": status,
+        }
 
 
 def serve(router: FakeRouter) -> ThreadingHTTPServer:
@@ -61,6 +85,9 @@ def serve(router: FakeRouter) -> ThreadingHTTPServer:
             self.reply()
 
         def do_POST(self) -> None:
+            self.reply()
+
+        def do_DELETE(self) -> None:
             self.reply()
 
         def reply(self) -> None:
@@ -103,20 +130,58 @@ def serve_router() -> Iterator[Callable[[FakeRouter], str]]:
 
 @pytest.fixture
 def router() -> FakeRouter:
-    return FakeRouter(models=["small", "large"])
+    return FakeRouter(
+        definitions={uuid4(): ModelDefinition(name=name, source=f"org/{name}") for name in ("small", "large")}
+    )
 
 
 def test_list_models_parses_each_router_entry(router: FakeRouter, serve_router: Callable[[FakeRouter], str]) -> None:
     """
-    Arrange: a router with its first model loaded.
+    Arrange: a router with its first model loaded and its last model failed.
     Act: list the models.
-    Assert: each listed model is the parsed router entry, in router order.
+    Assert: each listed model is the parsed router entry, in router order, and the failed model has its last stop.
     """
-    router.loaded.add(router.models[0])
+    first, *_, last = router.definitions
+    router.loaded.add(first)
+    router.failed.add(last)
 
     models = RouterClient(base_url=serve_router(router)).list_models()
 
-    assert models == [RouterModel.model_validate(router.entry(model)) for model in router.models]
+    assert models == [RouterModel.model_validate(router.entry(definition_id)) for definition_id in router.definitions]
+    match models[-1].status:
+        case FailedStatus(last_stop=last_stop):
+            assert last_stop.reason == "exited"
+        case status:
+            pytest.fail(f"the status is not failed: {status}")
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        pytest.param(ModelDefinition(name="medium", source="org/medium"), id="router-command"),
+        pytest.param(
+            ModelDefinition(name="medium", source="org/medium", command=["other", "run"], arguments=["--seed", "1"]),
+            id="own-command",
+        ),
+    ],
+)
+def test_define_and_remove_change_the_router_definitions(
+    router: FakeRouter, serve_router: Callable[[FakeRouter], str], definition: ModelDefinition
+) -> None:
+    """
+    Arrange: a router with definitions.
+    Act: define a model, then remove it.
+    Assert: the router held the definition under the returned identifier, and the removal restored the definitions.
+    """
+    before = dict(router.definitions)
+    client = RouterClient(base_url=serve_router(router))
+
+    definition_id = client.define_model(definition)
+    defined = router.definitions.get(definition_id)
+    client.remove_model(definition_id)
+
+    assert defined == definition
+    assert router.definitions == before
 
 
 def test_load_and_unload_change_the_router_state(router: FakeRouter, serve_router: Callable[[FakeRouter], str]) -> None:
@@ -127,37 +192,40 @@ def test_load_and_unload_change_the_router_state(router: FakeRouter, serve_route
     """
     client = RouterClient(base_url=serve_router(router))
 
-    for model in router.models:
-        client.load_model(model)
+    for definition_id in router.definitions:
+        client.load_model(definition_id)
     loaded = set(router.loaded)
-    for model in router.models:
-        client.unload_model_and_wait(model)
+    for definition_id in router.definitions:
+        client.unload_model_and_wait(definition_id)
 
-    assert loaded == set(router.models)
+    assert loaded == set(router.definitions)
     assert router.loaded == set()
-    assert router.waited == router.models
+    assert router.waited == list(router.definitions)
 
 
 def test_async_client_changes_the_router_state(router: FakeRouter, serve_router: Callable[[FakeRouter], str]) -> None:
     """
     Arrange: a router with no loaded model.
-    Act: with the async client, check health, load each model with a wait, unload each model, and list the models.
+    Act: with the async client, check health, define and remove a model, load each model with a wait, unload each
+        model, and list the models.
     Assert: each load asked to wait, and each listed model is the parsed router entry.
     """
     client = AsyncRouterClient(base_url=serve_router(router))
 
     async def run() -> list[RouterModel]:
         await client.check_health()
-        for model in router.models:
-            await client.load_model_and_wait(model)
-        for model in router.models:
-            await client.unload_model(model)
+        defined = await client.define_model(ModelDefinition(name="medium", source="org/medium"))
+        await client.remove_model(defined)
+        for definition_id in router.definitions:
+            await client.load_model_and_wait(definition_id)
+        for definition_id in router.definitions:
+            await client.unload_model(definition_id)
         return await client.list_models()
 
     models = asyncio.run(run())
 
-    assert router.waited == router.models
-    assert models == [RouterModel.model_validate(router.entry(model)) for model in router.models]
+    assert router.waited == list(router.definitions)
+    assert models == [RouterModel.model_validate(router.entry(definition_id)) for definition_id in router.definitions]
 
 
 @pytest.mark.parametrize(
@@ -172,34 +240,32 @@ def test_client_timeout_applies_to_each_request_without_a_wait(
     Act: load the model without a wait, and load it with a wait.
     Assert: the load without a wait times out, and the load with a wait completes.
     """
-    model = router.models[0]
+    definition_id = next(iter(router.definitions))
     router.load_seconds = load_seconds
     client = RouterClient(base_url=serve_router(router), timeout=timeout)
 
     with pytest.raises(httpx.ReadTimeout):
-        client.load_model(model)
-    client.load_model_and_wait(model)
+        client.load_model(definition_id)
+    client.load_model_and_wait(definition_id)
 
-    assert router.waited == [model]
+    assert router.waited == [definition_id]
 
 
-@pytest.mark.parametrize(
-    ("model", "status"),
-    [pytest.param("medium", 404, id="unknown-model")],
-)
+@pytest.mark.parametrize("status", [pytest.param(404, id="unknown-definition")])
 def test_router_error_has_the_router_message_and_status(
-    router: FakeRouter, serve_router: Callable[[FakeRouter], str], model: str, status: int
+    router: FakeRouter, serve_router: Callable[[FakeRouter], str], status: int
 ) -> None:
     """
-    Arrange: a router that refuses the model with the status.
-    Act: load the model.
+    Arrange: a router that refuses a definition with the status.
+    Act: load the definition.
     Assert: the error has the status and the message of the router error body.
     """
-    router.refusals[model] = status
+    definition_id = uuid4()
+    router.refusals[definition_id] = status
     client = RouterClient(base_url=serve_router(router))
 
     with pytest.raises(httpx.HTTPStatusError) as caught:
-        client.load_model(model)
+        client.load_model(definition_id)
 
     assert caught.value.response.status_code == status
     assert str(caught.value) == RouterErrorBody.model_validate_json(caught.value.response.content).error.message
@@ -215,7 +281,7 @@ def test_response_without_a_router_error_body_raises_the_httpx_error(
     Assert: the error is the httpx status error for the status.
     """
     router.unknown_route_status = status
-    client = RouterClient(base_url=f"{serve_router(router)}{router.models[0]}/")
+    client = RouterClient(base_url=f"{serve_router(router)}unknown/")
 
     with pytest.raises(httpx.HTTPStatusError) as caught:
         client.check_health()
