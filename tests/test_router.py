@@ -5,9 +5,9 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from secrets import token_hex
 from typing import override
 from urllib.parse import parse_qs, urlsplit
-from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -18,11 +18,11 @@ from llm_lab.router.models import FailedStatus, ModelDefinition, RouterErrorBody
 
 @dataclass
 class FakeRouter:
-    definitions: dict[UUID, ModelDefinition]
-    loaded: set[UUID] = field(default_factory=set)
-    failed: set[UUID] = field(default_factory=set)
-    waited: list[UUID] = field(default_factory=list)
-    refusals: dict[UUID, int] = field(default_factory=dict)
+    definitions: dict[str, ModelDefinition]
+    loaded: set[str] = field(default_factory=set)
+    failed: set[str] = field(default_factory=set)
+    waited: list[str] = field(default_factory=list)
+    refusals: dict[str, int] = field(default_factory=dict)
     unknown_route_status: int = 502
     load_seconds: float = 0
 
@@ -37,14 +37,14 @@ class FakeRouter:
                     "data": [self.entry(definition_id) for definition_id in self.definitions],
                 }
             case "POST", "/models":
-                definition_id = uuid4()
+                definition_id = token_hex(4)
                 self.definitions[definition_id] = ModelDefinition.model_validate_json(body)
-                return 201, {"definition_id": str(definition_id)}
+                return 201, {"definition_id": definition_id}
             case "DELETE", path if path.startswith("/models/"):
-                del self.definitions[UUID(path.removeprefix("/models/"))]
+                del self.definitions[path.removeprefix("/models/")]
                 return 200, {"success": True}
             case "POST", "/models/load" | "/models/unload" as route:
-                definition_id = UUID(json.loads(body)["definition_id"])
+                definition_id = json.loads(body)["definition_id"]
                 if definition_id in self.refusals:
                     status = self.refusals[definition_id]
                     message = f"refused `{definition_id}`"
@@ -60,7 +60,7 @@ class FakeRouter:
             case _:
                 return self.unknown_route_status, f"no route {url.path}"
 
-    def entry(self, definition_id: UUID) -> dict[str, object]:
+    def entry(self, definition_id: str) -> dict[str, object]:
         definition = self.definitions[definition_id]
         args = [*(definition.command or ["vllm", "serve"]), definition.source, *definition.arguments]
         if definition_id in self.loaded:
@@ -74,7 +74,7 @@ class FakeRouter:
             "id": definition.name,
             "object": "model",
             "owned_by": "llm-lab-router",
-            "definition_id": str(definition_id),
+            "definition_id": definition_id,
             "status": status,
         }
 
@@ -131,7 +131,7 @@ def serve_router() -> Iterator[Callable[[FakeRouter], str]]:
 @pytest.fixture
 def router() -> FakeRouter:
     return FakeRouter(
-        definitions={uuid4(): ModelDefinition(name=name, source=f"org/{name}") for name in ("small", "large")}
+        definitions={token_hex(4): ModelDefinition(name=name, source=f"org/{name}") for name in ("small", "large")}
     )
 
 
@@ -260,7 +260,7 @@ def test_router_error_has_the_router_message_and_status(
     Act: load the definition.
     Assert: the error has the status and the message of the router error body.
     """
-    definition_id = uuid4()
+    definition_id = token_hex(4)
     router.refusals[definition_id] = status
     client = RouterClient(base_url=serve_router(router))
 

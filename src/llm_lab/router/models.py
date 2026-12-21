@@ -1,7 +1,6 @@
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
-from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -53,7 +52,7 @@ class RunningStatus(BaseModel):
 
 class RouterModel(BaseModel):
     id: str
-    definition_id: UUID
+    definition_id: str
     status: Annotated[StoppedStatus | FailedStatus | RunningStatus, Field(discriminator="value")]
 
 
@@ -69,7 +68,7 @@ class ModelDefinition(BaseModel):
 
 
 class DefinedModel(BaseModel):
-    definition_id: UUID
+    definition_id: str
 
 
 class RouterErrorDetail(BaseModel):

@@ -1,7 +1,6 @@
 from collections.abc import Mapping
 from http import HTTPMethod
 from urllib.parse import urljoin
-from uuid import UUID
 
 import httpx
 from pydantic import ValidationError
@@ -65,35 +64,35 @@ class RouterClient:
         model_list = ModelList.model_validate_json(response.content)
         return model_list.data
 
-    def define_model(self, definition: ModelDefinition) -> UUID:
+    def define_model(self, definition: ModelDefinition) -> str:
         response = self._request(HTTPMethod.POST, "models", json=definition.model_dump(exclude_none=True))
         return DefinedModel.model_validate_json(response.content).definition_id
 
-    def remove_model(self, definition_id: UUID) -> None:
+    def remove_model(self, definition_id: str) -> None:
         self._request(HTTPMethod.DELETE, f"models/{definition_id}")
 
-    def load_model(self, definition_id: UUID) -> None:
-        self._request(HTTPMethod.POST, "models/load", json={"definition_id": str(definition_id)})
+    def load_model(self, definition_id: str) -> None:
+        self._request(HTTPMethod.POST, "models/load", json={"definition_id": definition_id})
 
-    def load_model_and_wait(self, definition_id: UUID) -> None:
+    def load_model_and_wait(self, definition_id: str) -> None:
         # The router limits a wait with its own load and stop timeouts.
         self._request(
             HTTPMethod.POST,
             "models/load",
             params={"wait": "true"},
-            json={"definition_id": str(definition_id)},
+            json={"definition_id": definition_id},
             request_timeout=None,
         )
 
-    def unload_model(self, definition_id: UUID) -> None:
-        self._request(HTTPMethod.POST, "models/unload", json={"definition_id": str(definition_id)})
+    def unload_model(self, definition_id: str) -> None:
+        self._request(HTTPMethod.POST, "models/unload", json={"definition_id": definition_id})
 
-    def unload_model_and_wait(self, definition_id: UUID) -> None:
+    def unload_model_and_wait(self, definition_id: str) -> None:
         self._request(
             HTTPMethod.POST,
             "models/unload",
             params={"wait": "true"},
-            json={"definition_id": str(definition_id)},
+            json={"definition_id": definition_id},
             request_timeout=None,
         )
 
@@ -146,34 +145,34 @@ class AsyncRouterClient:
         model_list = ModelList.model_validate_json(response.content)
         return model_list.data
 
-    async def define_model(self, definition: ModelDefinition) -> UUID:
+    async def define_model(self, definition: ModelDefinition) -> str:
         response = await self._request(HTTPMethod.POST, "models", json=definition.model_dump(exclude_none=True))
         return DefinedModel.model_validate_json(response.content).definition_id
 
-    async def remove_model(self, definition_id: UUID) -> None:
+    async def remove_model(self, definition_id: str) -> None:
         await self._request(HTTPMethod.DELETE, f"models/{definition_id}")
 
-    async def load_model(self, definition_id: UUID) -> None:
-        await self._request(HTTPMethod.POST, "models/load", json={"definition_id": str(definition_id)})
+    async def load_model(self, definition_id: str) -> None:
+        await self._request(HTTPMethod.POST, "models/load", json={"definition_id": definition_id})
 
-    async def load_model_and_wait(self, definition_id: UUID) -> None:
+    async def load_model_and_wait(self, definition_id: str) -> None:
         # The router limits a wait with its own load and stop timeouts.
         await self._request(
             HTTPMethod.POST,
             "models/load",
             params={"wait": "true"},
-            json={"definition_id": str(definition_id)},
+            json={"definition_id": definition_id},
             request_timeout=None,
         )
 
-    async def unload_model(self, definition_id: UUID) -> None:
-        await self._request(HTTPMethod.POST, "models/unload", json={"definition_id": str(definition_id)})
+    async def unload_model(self, definition_id: str) -> None:
+        await self._request(HTTPMethod.POST, "models/unload", json={"definition_id": definition_id})
 
-    async def unload_model_and_wait(self, definition_id: UUID) -> None:
+    async def unload_model_and_wait(self, definition_id: str) -> None:
         await self._request(
             HTTPMethod.POST,
             "models/unload",
             params={"wait": "true"},
-            json={"definition_id": str(definition_id)},
+            json={"definition_id": definition_id},
             request_timeout=None,
         )
