@@ -180,7 +180,7 @@ Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `larg
 - The `model` field of a JSON body names the model. `?model=<name>` names it for other requests.
 - `?autoload=true` or `?autoload=false` replaces the autoload setting for one request.
 
-A definition is one model name with one backend command line. Each `--model` option makes one definition, and the router gives each definition a `definition_id`. More than one definition can have the same name, and one of them is loaded at a time.
+A definition is one model name with one backend command line. Each `--model` option makes one definition, and the router gives each definition a `definition_id` of 8 or more characters from `A-Z`, `a-z`, and `0-9`. The router keeps definitions in memory, so the identifiers of one run are not valid after a restart. More than one definition can have the same name, and one of them is loaded at a time.
 
 - `GET /models`: each definition with its name in `id`, its `definition_id`, its status, and the Unix socket of its backend when one runs.
 - `POST /models` with the body `{"name": "<name>", "source": "<repository>", "command": ["vllm", "serve"], "arguments": ["--dtype", "auto"]}` adds a definition and answers with its `definition_id`. Without `command`, the definition uses `--backend-command`. A definition does not change. To change one, delete it and add a new one.

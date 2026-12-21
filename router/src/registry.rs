@@ -1,9 +1,7 @@
 use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,10 +14,9 @@ use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
-use serde::{Deserialize, Serialize};
+use sqids::Sqids;
 use tokio::process::{Child, Command};
 use tokio::sync::Notify;
-use uuid::Uuid;
 
 use crate::config::{Config, Definition};
 
@@ -36,36 +33,24 @@ pub struct Registry {
     stall_timeout: Duration,
     client: BackendClient,
     socket_directory: PathBuf,
+    keys: Sqids,
     state: Mutex<State>,
     changes: Notify,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct DefinitionId(Uuid);
-
-impl fmt::Display for DefinitionId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl FromStr for DefinitionId {
-    type Err = uuid::Error;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        text.parse().map(Self)
-    }
-}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DefinitionId(u64);
 
 struct State {
     entries: BTreeMap<DefinitionId, Entry>,
     requests_waiting: HashMap<String, usize>,
+    last_definition: u64,
     last_generation: u64,
     stopping: bool,
 }
 
 struct Entry {
+    key: String,
     definition: Arc<Definition>,
     loads_waiting: usize,
     phase: Phase,
@@ -132,7 +117,7 @@ pub enum FailureKind {
 pub enum AcquireError {
     UnknownModel,
     UnknownDefinition,
-    Ambiguous(Vec<DefinitionId>),
+    Ambiguous(Vec<String>),
     NotLoaded,
     BackendFailed(String),
     LoadStopped(String),
@@ -147,7 +132,7 @@ pub enum RemoveError {
 }
 
 pub struct DefinitionReport {
-    pub id: DefinitionId,
+    pub key: String,
     pub definition: Arc<Definition>,
     pub state: DefinitionState,
     pub socket: Option<PathBuf>,
@@ -335,7 +320,12 @@ enum Ending {
 }
 
 impl Registry {
-    pub fn new(config: &Config, client: BackendClient, socket_directory: PathBuf) -> Arc<Self> {
+    pub fn new(
+        config: &Config,
+        client: BackendClient,
+        socket_directory: PathBuf,
+        keys: Sqids,
+    ) -> Arc<Self> {
         Arc::new(Self {
             models_max: config.models_max.get(),
             load_timeout: config.load_timeout,
@@ -343,9 +333,11 @@ impl Registry {
             stall_timeout: config.stall_timeout,
             client,
             socket_directory,
+            keys,
             state: Mutex::new(State {
                 entries: BTreeMap::new(),
                 requests_waiting: HashMap::new(),
+                last_definition: 0,
                 last_generation: 0,
                 stopping: false,
             }),
@@ -353,22 +345,27 @@ impl Registry {
         })
     }
 
-    pub fn define(&self, definition: Definition) -> DefinitionId {
-        let id = DefinitionId(Uuid::now_v7());
-        self.state.lock().unwrap().entries.insert(
-            id,
+    pub fn define(&self, definition: Definition) -> Result<String, sqids::Error> {
+        let mut state = self.state.lock().unwrap();
+        let number = state.last_definition + 1;
+        let key = self.keys.encode(&[number])?;
+        state.last_definition = number;
+        state.entries.insert(
+            DefinitionId(number),
             Entry {
+                key: key.clone(),
                 definition: Arc::new(definition),
                 loads_waiting: 0,
                 phase: Phase::Unloaded,
                 last_stop: None,
             },
         );
-        id
+        Ok(key)
     }
 
-    pub fn remove(&self, id: DefinitionId) -> Result<(), RemoveError> {
+    pub fn remove(&self, key: &str) -> Result<(), RemoveError> {
         let mut state = self.state.lock().unwrap();
+        let id = state.find(key).ok_or(RemoveError::UnknownDefinition)?;
         match state.entries.get(&id).map(|entry| &entry.phase) {
             None => Err(RemoveError::UnknownDefinition),
             Some(Phase::Unloaded) => {
@@ -387,9 +384,9 @@ impl Registry {
         let state = self.state.lock().unwrap();
         state
             .entries
-            .iter()
-            .map(|(id, entry)| DefinitionReport {
-                id: *id,
+            .values()
+            .map(|entry| DefinitionReport {
+                key: entry.key.clone(),
                 definition: Arc::clone(&entry.definition),
                 state: match (&entry.phase, &entry.last_stop) {
                     (
@@ -436,18 +433,19 @@ impl Registry {
         waiter.lease().await
     }
 
-    pub async fn load(self: &Arc<Self>, id: DefinitionId) -> Result<(), AcquireError> {
-        self.wait_for_load(id)?.lease().await.map(drop)
+    pub async fn load(self: &Arc<Self>, key: &str) -> Result<(), AcquireError> {
+        self.wait_for_load(key)?.lease().await.map(drop)
     }
 
-    pub fn start_load(self: &Arc<Self>, id: DefinitionId) -> Result<(), AcquireError> {
-        let waiter = self.wait_for_load(id)?;
+    pub fn start_load(self: &Arc<Self>, key: &str) -> Result<(), AcquireError> {
+        let waiter = self.wait_for_load(key)?;
         tokio::spawn(waiter.lease());
         Ok(())
     }
 
-    fn wait_for_load(self: &Arc<Self>, id: DefinitionId) -> Result<Waiter, AcquireError> {
+    fn wait_for_load(self: &Arc<Self>, key: &str) -> Result<Waiter, AcquireError> {
         let mut state = self.state.lock().unwrap();
+        let id = state.find(key).ok_or(AcquireError::UnknownDefinition)?;
         let after_generation = state.last_generation;
         let entry = state
             .entries
@@ -464,16 +462,13 @@ impl Registry {
     }
 
     /// The backend stops after its requests in flight have ended. With `wait`, the call returns after that.
-    pub async fn unload(&self, id: DefinitionId, wait: bool) -> Result<(), UnknownDefinition> {
-        let unloading = self
-            .state
-            .lock()
-            .unwrap()
-            .entries
-            .get_mut(&id)
-            .ok_or(UnknownDefinition)?
-            .phase
-            .begin_unload(UnloadCause::Requested);
+    pub async fn unload(&self, key: &str, wait: bool) -> Result<(), UnknownDefinition> {
+        let (id, unloading) = {
+            let mut state = self.state.lock().unwrap();
+            let id = state.find(key).ok_or(UnknownDefinition)?;
+            let entry = state.entries.get_mut(&id).ok_or(UnknownDefinition)?;
+            (id, entry.phase.begin_unload(UnloadCause::Requested))
+        };
         self.changes.notify_waiters();
         if let Some(generation) = unloading
             && wait
@@ -546,7 +541,8 @@ impl Registry {
                 *last_generation += 1;
                 let generation = *last_generation;
                 entry.phase = Phase::Loading { generation };
-                tokio::spawn(Arc::clone(self).supervise(id, definition, generation));
+                let label = format!("{} ({})", definition.name, entry.key);
+                tokio::spawn(Arc::clone(self).supervise(id, label, definition, generation));
                 self.changes.notify_waiters();
             }
             return;
@@ -588,6 +584,7 @@ impl Registry {
     async fn supervise(
         self: Arc<Self>,
         id: DefinitionId,
+        label: String,
         definition: Arc<Definition>,
         generation: u64,
     ) {
@@ -596,13 +593,13 @@ impl Registry {
         let ending = match spawn(&definition, &socket) {
             Ok((mut child, group)) => {
                 eprintln!(
-                    "llm-lab-router: {name} ({id}): loading on socket {} in process {group}",
+                    "llm-lab-router: {label}: loading on socket {} in process {group}",
                     socket.display()
                 );
                 let ending = self
-                    .await_ending(id, name, generation, &socket, &mut child)
+                    .await_ending(id, &label, generation, &socket, &mut child)
                     .await;
-                self.end_process_group(name, group, &mut child).await;
+                self.end_process_group(&label, group, &mut child).await;
                 ending
             }
             Err(error) => Ending::Failed {
@@ -612,7 +609,7 @@ impl Registry {
         };
         let stop = match ending {
             Ending::Failed { kind, message } => {
-                eprintln!("llm-lab-router: {name} ({id}): failed: {message}");
+                eprintln!("llm-lab-router: {label}: failed: {message}");
                 Some((StopReason::Failure(kind), message))
             }
             Ending::Unloaded(cause) => {
@@ -625,7 +622,7 @@ impl Registry {
                         format!("a load started for another definition of the model `{name}`")
                     }
                 };
-                eprintln!("llm-lab-router: {name} ({id}): unloaded: {message}");
+                eprintln!("llm-lab-router: {label}: unloaded: {message}");
                 Some((StopReason::Unload(cause), message))
             }
             Ending::RouterStopped => None,
@@ -647,7 +644,7 @@ impl Registry {
     async fn await_ending(
         &self,
         id: DefinitionId,
-        name: &str,
+        label: &str,
         generation: u64,
         socket: &Path,
         child: &mut Child,
@@ -683,7 +680,7 @@ impl Registry {
                 },
                 last_used: now,
             };
-            eprintln!("llm-lab-router: {name} ({id}): loaded");
+            eprintln!("llm-lab-router: {label}: loaded");
         }
         self.changes.notify_waiters();
         tokio::select! {
@@ -850,9 +847,19 @@ impl State {
             [] => Err(AcquireError::UnknownModel),
             [(id, _)] => Ok(Some(*id)),
             [_, _, ..] => Err(AcquireError::Ambiguous(
-                same_name.iter().map(|(id, _)| *id).collect(),
+                same_name
+                    .iter()
+                    .map(|(_, entry)| entry.key.clone())
+                    .collect(),
             )),
         }
+    }
+
+    fn find(&self, key: &str) -> Option<DefinitionId> {
+        self.entries
+            .iter()
+            .find(|(_, entry)| entry.key == key)
+            .map(|(id, _)| *id)
     }
 }
 

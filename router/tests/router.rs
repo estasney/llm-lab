@@ -674,6 +674,12 @@ async fn definition_from_the_api_serves_requests_of_its_name() {
     let entry = router.find_entry("id", &json!("a")).await;
 
     assert_eq!(create_status, StatusCode::CREATED);
+    assert!(
+        created["definition_id"]
+            .as_str()
+            .is_some_and(|id| id.len() == 8 && id.chars().all(|c| c.is_ascii_alphanumeric())),
+        "{created}"
+    );
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer["served_by"], "a");
     assert_eq!(answer["definition"], created["definition_id"]);
@@ -792,7 +798,7 @@ async fn delete_command_removes_only_an_unloaded_definition() {
     let (unloaded_status, unloaded_answer) = router.send("DELETE", &path, None).await;
     let (_, models) = router.get("/models").await;
     let (removed_status, _) = router.send("DELETE", &path, None).await;
-    let (malformed_status, _) = router
+    let (unknown_status, _) = router
         .send("DELETE", "/models/not-an-identifier", None)
         .await;
     let (request_status, _) = router.post("/v1/completions", json!({"model": "a"})).await;
@@ -803,7 +809,7 @@ async fn delete_command_removes_only_an_unloaded_definition() {
     assert_eq!(unloaded_answer, json!({"success": true}));
     assert_eq!(models["data"], json!([]));
     assert_eq!(removed_status, StatusCode::NOT_FOUND);
-    assert_eq!(malformed_status, StatusCode::BAD_REQUEST);
+    assert_eq!(unknown_status, StatusCode::NOT_FOUND);
     assert_eq!(request_status, StatusCode::NOT_FOUND);
 }
 

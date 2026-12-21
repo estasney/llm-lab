@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 
 use crate::config::{BackendCommand, Definition};
 use crate::registry::{
-    AcquireError, BackendClient, DefinitionId, DefinitionState, FailureKind, Lease, Registry,
-    RemoveError, StopReason, UnknownDefinition, UnloadCause,
+    AcquireError, BackendClient, DefinitionState, FailureKind, Lease, Registry, RemoveError,
+    StopReason, UnknownDefinition, UnloadCause,
 };
 
 #[derive(Clone)]
@@ -78,7 +78,7 @@ impl ApiError {
         }
     }
 
-    fn unknown_definition(id: DefinitionId) -> Self {
+    fn unknown_definition(id: &str) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
             kind: "not_found_error",
@@ -98,14 +98,11 @@ impl ApiError {
                 kind: "not_found_error",
                 message: format!("the router has no definition `{target}`"),
             },
-            AcquireError::Ambiguous(ids) => {
-                let ids: Vec<String> = ids.iter().map(DefinitionId::to_string).collect();
-                Self::conflict(format!(
-                    "the model `{target}` has {} definitions, and none is loaded: load one of {}",
-                    ids.len(),
-                    ids.join(", ")
-                ))
-            }
+            AcquireError::Ambiguous(ids) => Self::conflict(format!(
+                "the model `{target}` has {} definitions, and none is loaded: load one of {}",
+                ids.len(),
+                ids.join(", ")
+            )),
             AcquireError::NotLoaded => Self::conflict(format!(
                 "the model `{target}` is not loaded, and autoload is off"
             )),
@@ -131,7 +128,7 @@ struct ModelEntry {
     id: String,
     object: &'static str,
     owned_by: &'static str,
-    definition_id: DefinitionId,
+    definition_id: String,
     status: StatusEntry,
 }
 
@@ -169,7 +166,7 @@ async fn list_models(State(app): State<App>) -> Json<Value> {
                 id: report.definition.name.clone(),
                 object: "model",
                 owned_by: "llm-lab-router",
-                definition_id: report.id,
+                definition_id: report.key,
                 status: StatusEntry {
                     value,
                     args: std::iter::once(&report.definition.program)
@@ -220,7 +217,11 @@ async fn define_model(
         None => app.backend_command,
     };
     let definition = Definition::new(new.name, new.source, &command, new.arguments);
-    let id = app.registry.define(definition);
+    let id = app.registry.define(definition).map_err(|error| ApiError {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        kind: "server_error",
+        message: format!("the router did not make a definition identifier: {error}"),
+    })?;
     Ok((StatusCode::CREATED, Json(json!({"definition_id": id}))))
 }
 
@@ -228,12 +229,9 @@ async fn remove_model(
     State(app): State<App>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let id: DefinitionId = id.parse().map_err(|error| {
-        ApiError::invalid_request(format!("`{id}` is not a definition identifier: {error}"))
-    })?;
-    match app.registry.remove(id) {
+    match app.registry.remove(&id) {
         Ok(()) => Ok(Json(json!({"success": true}))),
-        Err(RemoveError::UnknownDefinition) => Err(ApiError::unknown_definition(id)),
+        Err(RemoveError::UnknownDefinition) => Err(ApiError::unknown_definition(&id)),
         Err(RemoveError::NotUnloaded) => Err(ApiError::conflict(format!(
             "the definition `{id}` is not unloaded"
         ))),
@@ -242,7 +240,7 @@ async fn remove_model(
 
 #[derive(Deserialize)]
 struct Target {
-    definition_id: DefinitionId,
+    definition_id: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -258,11 +256,11 @@ async fn load_model(
 ) -> Result<Json<Value>, ApiError> {
     let id = target.definition_id;
     let started = if query.wait {
-        app.registry.load(id).await
+        app.registry.load(&id).await
     } else {
-        app.registry.start_load(id)
+        app.registry.start_load(&id)
     };
-    started.map_err(|error| ApiError::from_acquire(&id.to_string(), error))?;
+    started.map_err(|error| ApiError::from_acquire(&id, error))?;
     Ok(Json(json!({"success": true})))
 }
 
@@ -272,9 +270,9 @@ async fn unload_model(
     Json(target): Json<Target>,
 ) -> Result<Json<Value>, ApiError> {
     let id = target.definition_id;
-    match app.registry.unload(id, query.wait).await {
+    match app.registry.unload(&id, query.wait).await {
         Ok(()) => Ok(Json(json!({"success": true}))),
-        Err(UnknownDefinition) => Err(ApiError::unknown_definition(id)),
+        Err(UnknownDefinition) => Err(ApiError::unknown_definition(&id)),
     }
 }
 

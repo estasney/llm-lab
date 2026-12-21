@@ -35,7 +35,19 @@ async fn run() -> Result<(), String> {
         .tempdir()
         .map_err(|error| format!("cannot make the directory of the backend sockets: {error}"))?;
     let client = Client::builder(TokioExecutor::new()).build(UnixConnector);
-    let registry = Registry::new(&config, client.clone(), socket_directory.path().to_owned());
+    let mut alphabet: Vec<char> = sqids::DEFAULT_ALPHABET.chars().collect();
+    fastrand::shuffle(&mut alphabet);
+    let keys = sqids::Sqids::builder()
+        .alphabet(alphabet)
+        .min_length(8)
+        .build()
+        .map_err(|error| format!("cannot make the definition identifiers: {error}"))?;
+    let registry = Registry::new(
+        &config,
+        client.clone(),
+        socket_directory.path().to_owned(),
+        keys,
+    );
 
     let listener = TcpListener::bind(config.listen)
         .await
@@ -51,10 +63,12 @@ async fn run() -> Result<(), String> {
     eprintln!("llm-lab-router: listens on {}", config.listen);
 
     for startup in config.definitions {
-        let id = registry.define(startup.definition);
+        let id = registry
+            .define(startup.definition)
+            .map_err(|error| format!("cannot make a definition identifier: {error}"))?;
         if startup.load_on_startup {
             registry
-                .start_load(id)
+                .start_load(&id)
                 .map_err(|error| format!("cannot start the load of a startup model: {error:?}"))?;
         }
     }
