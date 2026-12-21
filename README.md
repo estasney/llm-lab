@@ -197,7 +197,7 @@ The status of a definition is `unloaded`, `loading`, `loaded`, `unloading`, or `
 
 A backend failure does not stop the router. The definition gets the status `failed`, and each request for it gets status 502 with the error type `backend_failed`. `POST /models/load` starts a new load of a failed definition.
 
-`llm_lab.router.client.RouterClient` sends the commands of the router from Python. `AsyncRouterClient` has the same methods as coroutines.
+`llm_lab.router.client.RouterClient` sends the commands of the router from Python. `AsyncRouterClient` has the same methods as coroutines. `define_model` returns the `definition_id` of the new definition, and `list_models` gives the `definition_id` of each definition. The load, unload, and remove methods take a `definition_id`.
 
 ## Setup
 
