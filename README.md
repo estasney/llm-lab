@@ -163,7 +163,7 @@ One `vllm serve` process serves one model. `llm-lab-router` is an HTTP proxy in 
 
 `llm-lab-router --help` describes the options and their environment variables.
 
-To start the router, give one `--model` option for each model. `--vllm-args` holds the vLLM arguments of one model:
+To start the router, give one `--model` option for each model. `--vllm-args` holds the vLLM arguments of one model. The router also starts without a `--model` option, and `POST /models` adds models while it runs:
 
 ```sh
 llm-lab-router --models-max 2 \
@@ -173,14 +173,29 @@ llm-lab-router --models-max 2 \
 
 Each vLLM process reserves the share of the GPU memory that `--gpu-memory-utilization` gives, so set the shares of the loaded models to fit.
 
-To run the router as a job, make that command the `command` of a manifest with the `llm-lab-vllm` image. The router exits with code 1 when a backend fails, and the job ends with that exit code. Use the steps of [Remote vLLM server](#remote-vllm-server) to reach it.
+To run the router as a job, make that command the `command` of a manifest with the `llm-lab-vllm` image. Use the steps of [Remote vLLM server](#remote-vllm-server) to reach it.
 
 Send requests to `http://127.0.0.1:8000/v1` with the model name `small` or `large`. The router and each vLLM process write to the instance log.
 
 - The `model` field of a JSON body names the model. `?model=<name>` names it for other requests.
-- `GET /models`: the models, the status of each, and the Unix socket of each backend that runs.
-- `POST /models/load` and `POST /models/unload` with the body `{"model": "<name>"}`. `?wait=true` waits for the result.
 - `?autoload=true` or `?autoload=false` replaces the autoload setting for one request.
+
+A definition is one model name with one backend command line. Each `--model` option makes one definition, and the router gives each definition a `definition_id`. More than one definition can have the same name, and one of them is loaded at a time.
+
+- `GET /models`: each definition with its name in `id`, its `definition_id`, its status, and the Unix socket of its backend when one runs.
+- `POST /models` with the body `{"name": "<name>", "source": "<repository>", "command": ["vllm", "serve"], "arguments": ["--dtype", "auto"]}` adds a definition and answers with its `definition_id`. Without `command`, the definition uses `--backend-command`. A definition does not change. To change one, delete it and add a new one.
+- `DELETE /models/<definition_id>` removes a definition that is not loaded. For other definitions, the answer is status 409.
+- `POST /models/load` and `POST /models/unload` with the body `{"definition_id": "<definition_id>"}`. `?wait=true` waits for the result. A load stops a loaded definition of the same name after its requests in flight end.
+- A request autoloads its model only when the name has one definition. With more definitions and none loaded, the answer is status 409.
+
+The status of a definition is `unloaded`, `loading`, `loaded`, `unloading`, or `failed`. `last_stop` in the status gives the reason, a message, and the time of the latest stop of its backend:
+
+- `unload_requested`: a caller sent `POST /models/unload`.
+- `evicted`: the router gave the place of the backend to another model, because `--models-max` models were loaded.
+- `replaced`: a load started for another definition of the same name.
+- `did_not_start`, `exited`, `load_timeout`, `stalled`: the backend failed.
+
+A backend failure does not stop the router. The definition gets the status `failed`, and each request for it gets status 502 with the error type `backend_failed`. `POST /models/load` starts a new load of a failed definition.
 
 `llm_lab.router.client.RouterClient` sends the commands of the router from Python. `AsyncRouterClient` has the same methods as coroutines.
 

@@ -20,13 +20,6 @@ fn refusal_of(options: &[&str], set_environment: impl FnOnce(&mut Command)) -> S
 }
 
 #[test]
-fn router_refuses_a_command_line_without_models() {
-    let refusal = refusal_of(&[], |_| {});
-
-    assert!(refusal.contains("--model <NAME=SOURCE>"), "{refusal}");
-}
-
-#[test]
 fn router_refuses_a_model_without_a_source() {
     let refusal = refusal_of(&["--model", "a"], |_| {});
 

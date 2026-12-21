@@ -50,13 +50,21 @@ async fn run() -> Result<(), String> {
         .map_err(|error| format!("cannot handle SIGTERM: {error}"))?;
     eprintln!("llm-lab-router: listens on {}", config.listen);
 
-    registry.start_startup_loads();
+    for startup in config.definitions {
+        let id = registry.define(startup.definition);
+        if startup.load_on_startup {
+            registry
+                .start_load(id)
+                .map_err(|error| format!("cannot start the load of a startup model: {error:?}"))?;
+        }
+    }
 
     let app = server::routes(App {
         registry: registry.clone(),
         client,
         autoload: config.autoload,
         max_request_bytes: config.max_request_bytes,
+        backend_command: config.backend_command,
     });
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => {
@@ -64,7 +72,6 @@ async fn run() -> Result<(), String> {
         }
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = terminate.recv() => Ok(()),
-        failure = registry.backend_failure() => Err(failure),
     };
     registry.stop_all().await;
     served
