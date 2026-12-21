@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::{Body, to_bytes};
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use http::header::{
     CONNECTION, CONTENT_LENGTH, HOST, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, TE, TRAILER,
@@ -16,10 +16,15 @@ use http::uri::PathAndQuery;
 use http::{HeaderMap, StatusCode};
 use http_body::{Frame, SizeHint};
 use http_body_util::Full;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::registry::{AcquireError, BackendClient, Lease, ModelState, Registry};
+use crate::config::{BackendCommand, Definition};
+use crate::registry::{
+    AcquireError, BackendClient, DefinitionState, FailureKind, Lease, Registry, RemoveError,
+    StopReason, UnknownDefinition, UnloadCause,
+};
 
 #[derive(Clone)]
 pub struct App {
@@ -27,12 +32,14 @@ pub struct App {
     pub client: BackendClient,
     pub autoload: bool,
     pub max_request_bytes: usize,
+    pub backend_command: BackendCommand,
 }
 
 pub fn routes(app: App) -> Router {
     Router::new()
         .route("/health", get(async || Json(json!({"status": "ok"}))))
-        .route("/models", get(list_models))
+        .route("/models", get(list_models).post(define_model))
+        .route("/models/{definition_id}", delete(remove_model))
         .route("/v1/models", get(list_models))
         .route("/models/load", post(load_model))
         .route("/models/unload", post(unload_model))
@@ -63,21 +70,50 @@ impl ApiError {
         }
     }
 
-    fn unknown_model(model: &str) -> Self {
+    fn conflict(message: String) -> Self {
         Self {
-            status: StatusCode::NOT_FOUND,
-            kind: "not_found_error",
-            message: format!("the router has no model `{model}`"),
+            status: StatusCode::CONFLICT,
+            kind: "invalid_request_error",
+            message,
         }
     }
 
-    fn from_acquire(model: &str, error: AcquireError) -> Self {
+    fn unknown_definition(id: &str) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            kind: "not_found_error",
+            message: format!("the router has no definition `{id}`"),
+        }
+    }
+
+    fn from_acquire(target: &str, error: AcquireError) -> Self {
         match error {
-            AcquireError::NotLoaded => Self {
-                status: StatusCode::CONFLICT,
-                kind: "invalid_request_error",
-                message: format!("the model `{model}` is not loaded, and autoload is off"),
+            AcquireError::UnknownModel => Self {
+                status: StatusCode::NOT_FOUND,
+                kind: "not_found_error",
+                message: format!("the router has no model `{target}`"),
             },
+            AcquireError::UnknownDefinition => Self {
+                status: StatusCode::NOT_FOUND,
+                kind: "not_found_error",
+                message: format!("the router has no definition `{target}`"),
+            },
+            AcquireError::Ambiguous(ids) => Self::conflict(format!(
+                "the model `{target}` has {} definitions, and none is loaded: load one of {}",
+                ids.len(),
+                ids.join(", ")
+            )),
+            AcquireError::NotLoaded => Self::conflict(format!(
+                "the model `{target}` is not loaded, and autoload is off"
+            )),
+            AcquireError::BackendFailed(message) => Self {
+                status: StatusCode::BAD_GATEWAY,
+                kind: "backend_failed",
+                message: format!("the backend of `{target}` failed: {message}"),
+            },
+            AcquireError::LoadStopped(message) => {
+                Self::conflict(format!("the load of `{target}` stopped: {message}"))
+            }
             AcquireError::Stopping => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 kind: "unavailable_error",
@@ -92,6 +128,7 @@ struct ModelEntry {
     id: String,
     object: &'static str,
     owned_by: &'static str,
+    definition_id: String,
     status: StatusEntry,
 }
 
@@ -101,6 +138,15 @@ struct StatusEntry {
     args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     socket: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_stop: Option<StopEntry>,
+}
+
+#[derive(Serialize)]
+struct StopEntry {
+    reason: &'static str,
+    message: String,
+    time: Timestamp,
 }
 
 async fn list_models(State(app): State<App>) -> Json<Value> {
@@ -110,22 +156,37 @@ async fn list_models(State(app): State<App>) -> Json<Value> {
         .into_iter()
         .map(|report| {
             let value = match report.state {
-                ModelState::Unloaded => "unloaded",
-                ModelState::Loading => "loading",
-                ModelState::Loaded => "loaded",
-                ModelState::Unloading => "unloading",
+                DefinitionState::Unloaded => "unloaded",
+                DefinitionState::Loading => "loading",
+                DefinitionState::Loaded => "loaded",
+                DefinitionState::Unloading => "unloading",
+                DefinitionState::Failed => "failed",
             };
             ModelEntry {
-                id: report.model.name.clone(),
+                id: report.definition.name.clone(),
                 object: "model",
                 owned_by: "llm-lab-router",
+                definition_id: report.key,
                 status: StatusEntry {
                     value,
-                    args: std::iter::once(&report.model.program)
-                        .chain(&report.model.arguments)
+                    args: std::iter::once(&report.definition.program)
+                        .chain(&report.definition.arguments)
                         .cloned()
                         .collect(),
                     socket: report.socket,
+                    last_stop: report.last_stop.map(|stop| StopEntry {
+                        reason: match stop.reason {
+                            StopReason::Unload(UnloadCause::Requested) => "unload_requested",
+                            StopReason::Unload(UnloadCause::Evicted) => "evicted",
+                            StopReason::Unload(UnloadCause::Replaced) => "replaced",
+                            StopReason::Failure(FailureKind::DidNotStart) => "did_not_start",
+                            StopReason::Failure(FailureKind::Exited) => "exited",
+                            StopReason::Failure(FailureKind::LoadTimeout) => "load_timeout",
+                            StopReason::Failure(FailureKind::Stalled) => "stalled",
+                        },
+                        message: stop.message,
+                        time: stop.time,
+                    }),
                 },
             }
         })
@@ -134,8 +195,52 @@ async fn list_models(State(app): State<App>) -> Json<Value> {
 }
 
 #[derive(Deserialize)]
+struct NewDefinition {
+    name: String,
+    source: String,
+    command: Option<Vec<String>>,
+    #[serde(default)]
+    arguments: Vec<String>,
+}
+
+async fn define_model(
+    State(app): State<App>,
+    Json(new): Json<NewDefinition>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if new.name.is_empty() || new.source.is_empty() {
+        return Err(ApiError::invalid_request(
+            "the name and the source must not be empty".to_owned(),
+        ));
+    }
+    let command = match new.command {
+        Some(words) => BackendCommand::from_words(words).map_err(ApiError::invalid_request)?,
+        None => app.backend_command,
+    };
+    let definition = Definition::new(new.name, new.source, &command, new.arguments);
+    let id = app.registry.define(definition).map_err(|error| ApiError {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        kind: "server_error",
+        message: format!("the router did not make a definition identifier: {error}"),
+    })?;
+    Ok((StatusCode::CREATED, Json(json!({"definition_id": id}))))
+}
+
+async fn remove_model(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    match app.registry.remove(&id) {
+        Ok(()) => Ok(Json(json!({"success": true}))),
+        Err(RemoveError::UnknownDefinition) => Err(ApiError::unknown_definition(&id)),
+        Err(RemoveError::NotUnloaded) => Err(ApiError::conflict(format!(
+            "the definition `{id}` is not unloaded"
+        ))),
+    }
+}
+
+#[derive(Deserialize)]
 struct Target {
-    model: String,
+    definition_id: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -149,18 +254,13 @@ async fn load_model(
     Query(query): Query<WaitQuery>,
     Json(target): Json<Target>,
 ) -> Result<Json<Value>, ApiError> {
-    let model = app
-        .registry
-        .find(&target.model)
-        .ok_or_else(|| ApiError::unknown_model(&target.model))?;
-    if query.wait {
-        app.registry
-            .acquire(model, true)
-            .await
-            .map_err(|error| ApiError::from_acquire(&target.model, error))?;
+    let id = target.definition_id;
+    let started = if query.wait {
+        app.registry.load(&id).await
     } else {
-        app.registry.start_load(model);
-    }
+        app.registry.start_load(&id)
+    };
+    started.map_err(|error| ApiError::from_acquire(&id, error))?;
     Ok(Json(json!({"success": true})))
 }
 
@@ -169,12 +269,11 @@ async fn unload_model(
     Query(query): Query<WaitQuery>,
     Json(target): Json<Target>,
 ) -> Result<Json<Value>, ApiError> {
-    let model = app
-        .registry
-        .find(&target.model)
-        .ok_or_else(|| ApiError::unknown_model(&target.model))?;
-    app.registry.unload(model, query.wait).await;
-    Ok(Json(json!({"success": true})))
+    let id = target.definition_id;
+    match app.registry.unload(&id, query.wait).await {
+        Ok(()) => Ok(Json(json!({"success": true}))),
+        Err(UnknownDefinition) => Err(ApiError::unknown_definition(&id)),
+    }
 }
 
 #[derive(Deserialize)]
@@ -205,13 +304,9 @@ async fn forward(State(app): State<App>, request: Request) -> Result<Response, A
         .ok_or_else(|| {
             ApiError::invalid_request("the model name is missing from the request".to_owned())
         })?;
-    let model = app
-        .registry
-        .find(&name)
-        .ok_or_else(|| ApiError::unknown_model(&name))?;
     let lease = app
         .registry
-        .acquire(model, query.autoload.unwrap_or(app.autoload))
+        .acquire(&name, query.autoload.unwrap_or(app.autoload))
         .await
         .map_err(|error| ApiError::from_acquire(&name, error))?;
 

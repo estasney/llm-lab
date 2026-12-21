@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry as MapEntry;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -8,13 +10,15 @@ use http::Uri;
 use http_body_util::Full;
 use hyper_util::client::legacy::Client;
 use hyperlocal::UnixConnector;
+use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
+use sqids::Sqids;
 use tokio::process::{Child, Command};
 use tokio::sync::Notify;
 
-use crate::config::{Config, Model};
+use crate::config::{Config, Definition};
 
 pub type BackendClient = Client<UnixConnector, Full<Bytes>>;
 
@@ -23,30 +27,34 @@ pub type BackendClient = Client<UnixConnector, Full<Bytes>>;
 /// is idle when no request uses it and no request waits for it, so a model with work is never stopped for another
 /// model.
 pub struct Registry {
-    models: Vec<Model>,
     models_max: usize,
     load_timeout: Duration,
     stop_timeout: Duration,
     stall_timeout: Duration,
     client: BackendClient,
     socket_directory: PathBuf,
+    keys: Sqids,
     state: Mutex<State>,
     changes: Notify,
 }
 
-#[derive(Clone, Copy)]
-pub struct ModelId(usize);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DefinitionId(u64);
 
 struct State {
-    slots: Vec<Slot>,
+    entries: BTreeMap<DefinitionId, Entry>,
+    requests_waiting: HashMap<String, usize>,
+    last_definition: u64,
     last_generation: u64,
     stopping: bool,
-    failure: Option<String>,
 }
 
-struct Slot {
-    waiting: usize,
+struct Entry {
+    key: String,
+    definition: Arc<Definition>,
+    loads_waiting: usize,
     phase: Phase,
+    last_stop: Option<Stop>,
 }
 
 /// Each load of a model has a generation of its own, so a lease of an earlier load is not taken for one of the
@@ -65,6 +73,7 @@ enum Phase {
     Unloading {
         generation: u64,
         requests: Requests,
+        cause: UnloadCause,
     },
 }
 
@@ -75,29 +84,73 @@ struct Requests {
     last_progress: Instant,
 }
 
+#[derive(Clone)]
+pub struct Stop {
+    pub reason: StopReason,
+    pub message: String,
+    pub time: Timestamp,
+    generation: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum StopReason {
+    Unload(UnloadCause),
+    Failure(FailureKind),
+}
+
+#[derive(Clone, Copy)]
+pub enum UnloadCause {
+    Requested,
+    Evicted,
+    Replaced,
+}
+
+#[derive(Clone, Copy)]
+pub enum FailureKind {
+    DidNotStart,
+    Exited,
+    LoadTimeout,
+    Stalled,
+}
+
 #[derive(Debug)]
 pub enum AcquireError {
+    UnknownModel,
+    UnknownDefinition,
+    Ambiguous(Vec<String>),
     NotLoaded,
+    BackendFailed(String),
+    LoadStopped(String),
     Stopping,
 }
 
-pub struct ModelReport<'a> {
-    pub model: &'a Model,
-    pub state: ModelState,
-    pub socket: Option<PathBuf>,
+pub struct UnknownDefinition;
+
+pub enum RemoveError {
+    UnknownDefinition,
+    NotUnloaded,
 }
 
-pub enum ModelState {
+pub struct DefinitionReport {
+    pub key: String,
+    pub definition: Arc<Definition>,
+    pub state: DefinitionState,
+    pub socket: Option<PathBuf>,
+    pub last_stop: Option<Stop>,
+}
+
+pub enum DefinitionState {
     Unloaded,
     Loading,
     Loaded,
     Unloading,
+    Failed,
 }
 
 /// The backend is not stopped while a lease of it exists.
 pub struct Lease {
     registry: Arc<Registry>,
-    model: ModelId,
+    id: DefinitionId,
     generation: u64,
     pub socket: PathBuf,
 }
@@ -106,7 +159,7 @@ impl Lease {
     /// The backend sent answer data for the request of this lease.
     pub fn record_progress(&self) {
         let mut state = self.registry.state.lock().unwrap();
-        if let Some(requests) = state.slots[self.model.0].phase.requests_of(self.generation) {
+        if let Some(requests) = state.requests_of(self.id, self.generation) {
             requests.last_progress = Instant::now();
         }
     }
@@ -115,7 +168,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut state = self.registry.state.lock().unwrap();
-        if let Some(requests) = state.slots[self.model.0].phase.requests_of(self.generation) {
+        if let Some(requests) = state.requests_of(self.id, self.generation) {
             requests.in_flight -= 1;
             if requests.in_flight == 0 {
                 self.registry.changes.notify_waiters();
@@ -124,193 +177,312 @@ impl Drop for Lease {
     }
 }
 
-/// A request that has no lease yet. Its model is not idle.
-struct Waiter<'a> {
-    registry: &'a Arc<Registry>,
-    model: ModelId,
+enum Target {
+    Name {
+        name: String,
+        autoload: bool,
+    },
+    Definition {
+        id: DefinitionId,
+        after_generation: u64,
+    },
 }
 
-impl Drop for Waiter<'_> {
+/// A request or a load command that has no lease yet. Its model is not idle.
+struct Waiter {
+    registry: Arc<Registry>,
+    target: Target,
+}
+
+impl Drop for Waiter {
     fn drop(&mut self) {
         let mut state = self.registry.state.lock().unwrap();
-        let slot = &mut state.slots[self.model.0];
-        slot.waiting -= 1;
-        if slot.waiting == 0 {
+        let none_waits = match &self.target {
+            Target::Name { name, .. } => match state.requests_waiting.entry(name.clone()) {
+                MapEntry::Occupied(mut count) => {
+                    *count.get_mut() -= 1;
+                    let none_waits = *count.get() == 0;
+                    if none_waits {
+                        count.remove();
+                    }
+                    none_waits
+                }
+                MapEntry::Vacant(_) => false,
+            },
+            Target::Definition { id, .. } => match state.entries.get_mut(id) {
+                Some(entry) => {
+                    entry.loads_waiting -= 1;
+                    entry.loads_waiting == 0
+                }
+                None => false,
+            },
+        };
+        if none_waits {
             self.registry.changes.notify_waiters();
         }
     }
 }
 
-impl Waiter<'_> {
-    async fn lease(self, autoload: bool) -> Result<Lease, AcquireError> {
-        let registry = self.registry;
+impl Waiter {
+    async fn lease(self) -> Result<Lease, AcquireError> {
         loop {
             // A `Notified` that exists before the check gets each later signal.
-            let changed = registry.changes.notified();
-            {
-                let mut state = registry.state.lock().unwrap();
-                if state.stopping {
-                    return Err(AcquireError::Stopping);
-                }
-                match &mut state.slots[self.model.0].phase {
-                    Phase::Loaded {
-                        generation,
-                        requests,
-                        last_used,
-                    } => {
-                        let now = Instant::now();
-                        if requests.in_flight == 0 {
-                            requests.last_progress = now;
-                        }
-                        requests.in_flight += 1;
-                        *last_used = now;
-                        return Ok(Lease {
-                            registry: Arc::clone(registry),
-                            model: self.model,
-                            generation: *generation,
-                            socket: registry.socket(*generation),
-                        });
-                    }
-                    Phase::Loading { .. } | Phase::Unloading { .. } => {}
-                    Phase::Unloaded => {
-                        if !autoload {
-                            return Err(AcquireError::NotLoaded);
-                        }
-                        registry.start_load_or_free_a_place(&mut state, self.model);
-                    }
-                }
+            let changed = self.registry.changes.notified();
+            let outcome = {
+                let mut state = self.registry.state.lock().unwrap();
+                self.try_lease(&mut state)
+            };
+            if let Some(result) = outcome {
+                return result;
             }
             changed.await;
+        }
+    }
+
+    fn try_lease(&self, state: &mut State) -> Option<Result<Lease, AcquireError>> {
+        if state.stopping {
+            return Some(Err(AcquireError::Stopping));
+        }
+        let id = match &self.target {
+            Target::Definition { id, .. } => *id,
+            Target::Name { name, .. } => match state.resolve(name) {
+                Ok(Some(id)) => id,
+                Ok(None) => return None,
+                Err(error) => return Some(Err(error)),
+            },
+        };
+        let Some(entry) = state.entries.get_mut(&id) else {
+            return Some(Err(AcquireError::UnknownDefinition));
+        };
+        match &mut entry.phase {
+            Phase::Loaded {
+                generation,
+                requests,
+                last_used,
+            } => {
+                let now = Instant::now();
+                if requests.in_flight == 0 {
+                    requests.last_progress = now;
+                }
+                requests.in_flight += 1;
+                *last_used = now;
+                Some(Ok(Lease {
+                    registry: Arc::clone(&self.registry),
+                    id,
+                    generation: *generation,
+                    socket: self.registry.socket(*generation),
+                }))
+            }
+            Phase::Loading { .. } | Phase::Unloading { .. } => None,
+            Phase::Unloaded => {
+                match (&self.target, &entry.last_stop) {
+                    (
+                        Target::Definition {
+                            after_generation, ..
+                        },
+                        Some(stop),
+                    ) if stop.generation > *after_generation => {
+                        let message = stop.message.clone();
+                        return Some(Err(match stop.reason {
+                            StopReason::Failure(_) => AcquireError::BackendFailed(message),
+                            StopReason::Unload(_) => AcquireError::LoadStopped(message),
+                        }));
+                    }
+                    (
+                        Target::Name { .. },
+                        Some(Stop {
+                            reason: StopReason::Failure(_),
+                            message,
+                            ..
+                        }),
+                    ) => return Some(Err(AcquireError::BackendFailed(message.clone()))),
+                    (
+                        Target::Name {
+                            autoload: false, ..
+                        },
+                        _,
+                    ) => return Some(Err(AcquireError::NotLoaded)),
+                    (Target::Definition { .. } | Target::Name { autoload: true, .. }, _) => {}
+                }
+                let definition = Arc::clone(&entry.definition);
+                self.registry
+                    .start_load_or_free_a_place(state, id, definition);
+                None
+            }
         }
     }
 }
 
 enum Ending {
-    Failed(String),
-    UnloadRequested,
+    Failed { kind: FailureKind, message: String },
+    Unloaded(UnloadCause),
+    RouterStopped,
 }
 
 impl Registry {
-    pub fn new(config: &Config, client: BackendClient, socket_directory: PathBuf) -> Arc<Self> {
-        let slots = config
-            .models
-            .iter()
-            .map(|_| Slot {
-                waiting: 0,
-                phase: Phase::Unloaded,
-            })
-            .collect();
+    pub fn new(
+        config: &Config,
+        client: BackendClient,
+        socket_directory: PathBuf,
+        keys: Sqids,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            models: config.models.clone(),
             models_max: config.models_max.get(),
             load_timeout: config.load_timeout,
             stop_timeout: config.stop_timeout,
             stall_timeout: config.stall_timeout,
             client,
             socket_directory,
+            keys,
             state: Mutex::new(State {
-                slots,
+                entries: BTreeMap::new(),
+                requests_waiting: HashMap::new(),
+                last_definition: 0,
                 last_generation: 0,
                 stopping: false,
-                failure: None,
             }),
             changes: Notify::new(),
         })
     }
 
-    pub fn find(&self, name: &str) -> Option<ModelId> {
-        self.models
-            .iter()
-            .position(|model| model.name == name)
-            .map(ModelId)
+    pub fn define(&self, definition: Definition) -> Result<String, sqids::Error> {
+        let mut state = self.state.lock().unwrap();
+        let number = state.last_definition + 1;
+        let key = self.keys.encode(&[number])?;
+        state.last_definition = number;
+        state.entries.insert(
+            DefinitionId(number),
+            Entry {
+                key: key.clone(),
+                definition: Arc::new(definition),
+                loads_waiting: 0,
+                phase: Phase::Unloaded,
+                last_stop: None,
+            },
+        );
+        Ok(key)
     }
 
-    pub fn report(&self) -> Vec<ModelReport<'_>> {
-        let state = self.state.lock().unwrap();
-        self.models
-            .iter()
-            .zip(&state.slots)
-            .map(|(model, slot)| ModelReport {
-                model,
-                state: match &slot.phase {
-                    Phase::Unloaded => ModelState::Unloaded,
-                    Phase::Loading { .. } => ModelState::Loading,
-                    Phase::Loaded { .. } => ModelState::Loaded,
-                    Phase::Unloading { .. } => ModelState::Unloading,
-                },
-                socket: slot
-                    .phase
-                    .generation()
-                    .map(|generation| self.socket(generation)),
-            })
-            .collect()
-    }
-
-    /// Waits until the model is loaded.
-    pub async fn acquire(
-        self: &Arc<Self>,
-        model: ModelId,
-        autoload: bool,
-    ) -> Result<Lease, AcquireError> {
-        self.state.lock().unwrap().slots[model.0].waiting += 1;
-        let waiter = Waiter {
-            registry: self,
-            model,
-        };
-        waiter.lease(autoload).await
-    }
-
-    pub fn start_load(self: &Arc<Self>, model: ModelId) {
-        let registry = Arc::clone(self);
-        tokio::spawn(async move { registry.acquire(model, true).await });
-    }
-
-    pub fn start_startup_loads(self: &Arc<Self>) {
-        for (index, model) in self.models.iter().enumerate() {
-            if model.load_on_startup {
-                self.start_load(ModelId(index));
+    pub fn remove(&self, key: &str) -> Result<(), RemoveError> {
+        let mut state = self.state.lock().unwrap();
+        let id = state.find(key).ok_or(RemoveError::UnknownDefinition)?;
+        match state.entries.get(&id).map(|entry| &entry.phase) {
+            None => Err(RemoveError::UnknownDefinition),
+            Some(Phase::Unloaded) => {
+                state.entries.remove(&id);
+                drop(state);
+                self.changes.notify_waiters();
+                Ok(())
+            }
+            Some(Phase::Loading { .. } | Phase::Loaded { .. } | Phase::Unloading { .. }) => {
+                Err(RemoveError::NotUnloaded)
             }
         }
     }
 
+    pub fn report(&self) -> Vec<DefinitionReport> {
+        let state = self.state.lock().unwrap();
+        state
+            .entries
+            .values()
+            .map(|entry| DefinitionReport {
+                key: entry.key.clone(),
+                definition: Arc::clone(&entry.definition),
+                state: match (&entry.phase, &entry.last_stop) {
+                    (
+                        Phase::Unloaded,
+                        Some(Stop {
+                            reason: StopReason::Failure(_),
+                            ..
+                        }),
+                    ) => DefinitionState::Failed,
+                    (Phase::Unloaded, _) => DefinitionState::Unloaded,
+                    (Phase::Loading { .. }, _) => DefinitionState::Loading,
+                    (Phase::Loaded { .. }, _) => DefinitionState::Loaded,
+                    (Phase::Unloading { .. }, _) => DefinitionState::Unloading,
+                },
+                socket: entry
+                    .phase
+                    .generation()
+                    .map(|generation| self.socket(generation)),
+                last_stop: entry.last_stop.clone(),
+            })
+            .collect()
+    }
+
+    /// Waits until a definition of the model `name` is loaded.
+    pub async fn acquire(
+        self: &Arc<Self>,
+        name: &str,
+        autoload: bool,
+    ) -> Result<Lease, AcquireError> {
+        *self
+            .state
+            .lock()
+            .unwrap()
+            .requests_waiting
+            .entry(name.to_owned())
+            .or_default() += 1;
+        let waiter = Waiter {
+            registry: Arc::clone(self),
+            target: Target::Name {
+                name: name.to_owned(),
+                autoload,
+            },
+        };
+        waiter.lease().await
+    }
+
+    pub async fn load(self: &Arc<Self>, key: &str) -> Result<(), AcquireError> {
+        self.wait_for_load(key)?.lease().await.map(drop)
+    }
+
+    pub fn start_load(self: &Arc<Self>, key: &str) -> Result<(), AcquireError> {
+        let waiter = self.wait_for_load(key)?;
+        tokio::spawn(waiter.lease());
+        Ok(())
+    }
+
+    fn wait_for_load(self: &Arc<Self>, key: &str) -> Result<Waiter, AcquireError> {
+        let mut state = self.state.lock().unwrap();
+        let id = state.find(key).ok_or(AcquireError::UnknownDefinition)?;
+        let after_generation = state.last_generation;
+        let entry = state
+            .entries
+            .get_mut(&id)
+            .ok_or(AcquireError::UnknownDefinition)?;
+        entry.loads_waiting += 1;
+        Ok(Waiter {
+            registry: Arc::clone(self),
+            target: Target::Definition {
+                id,
+                after_generation,
+            },
+        })
+    }
+
     /// The backend stops after its requests in flight have ended. With `wait`, the call returns after that.
-    pub async fn unload(&self, model: ModelId, wait: bool) {
-        let unloading = {
+    pub async fn unload(&self, key: &str, wait: bool) -> Result<(), UnknownDefinition> {
+        let (id, unloading) = {
             let mut state = self.state.lock().unwrap();
-            let slot = &mut state.slots[model.0];
-            match slot.phase {
-                Phase::Loading { generation } => {
-                    slot.phase = Phase::Unloading {
-                        generation,
-                        requests: Requests {
-                            in_flight: 0,
-                            last_progress: Instant::now(),
-                        },
-                    };
-                    Some(generation)
-                }
-                Phase::Loaded {
-                    generation,
-                    requests,
-                    ..
-                } => {
-                    slot.phase = Phase::Unloading {
-                        generation,
-                        requests,
-                    };
-                    Some(generation)
-                }
-                Phase::Unloading { generation, .. } => Some(generation),
-                Phase::Unloaded => None,
-            }
+            let id = state.find(key).ok_or(UnknownDefinition)?;
+            let entry = state.entries.get_mut(&id).ok_or(UnknownDefinition)?;
+            (id, entry.phase.begin_unload(UnloadCause::Requested))
         };
         self.changes.notify_waiters();
         if let Some(generation) = unloading
             && wait
         {
-            self.wait_until(|state| state.slots[model.0].phase.generation() != Some(generation))
-                .await;
+            self.wait_until(|state| {
+                state
+                    .entries
+                    .get(&id)
+                    .and_then(|entry| entry.phase.generation())
+                    != Some(generation)
+            })
+            .await;
         }
+        Ok(())
     }
 
     /// Returns after each backend process has ended. Each later `acquire` call fails.
@@ -319,21 +491,11 @@ impl Registry {
         self.changes.notify_waiters();
         self.wait_until(|state| {
             state
-                .slots
-                .iter()
-                .all(|slot| slot.phase.generation().is_none())
+                .entries
+                .values()
+                .all(|entry| entry.phase.generation().is_none())
         })
         .await;
-    }
-
-    pub async fn backend_failure(&self) -> String {
-        loop {
-            let changed = self.changes.notified();
-            if let Some(failure) = &self.state.lock().unwrap().failure {
-                return failure.clone();
-            }
-            changed.await;
-        }
     }
 
     async fn wait_until(&self, reached: impl Fn(&State) -> bool) {
@@ -348,47 +510,68 @@ impl Registry {
     }
 
     /// It unloads one backend at a time.
-    fn start_load_or_free_a_place(self: &Arc<Self>, state: &mut State, model: ModelId) {
-        let occupied = state
-            .slots
-            .iter()
-            .filter(|slot| slot.phase.generation().is_some())
-            .count();
-        if occupied < self.models_max {
-            state.last_generation += 1;
-            let generation = state.last_generation;
-            state.slots[model.0].phase = Phase::Loading { generation };
-            tokio::spawn(Arc::clone(self).supervise(model, generation));
-            self.changes.notify_waiters();
+    fn start_load_or_free_a_place(
+        self: &Arc<Self>,
+        state: &mut State,
+        id: DefinitionId,
+        definition: Arc<Definition>,
+    ) {
+        let State {
+            entries,
+            requests_waiting,
+            last_generation,
+            ..
+        } = state;
+        let same_name = entries.values_mut().find(|entry| {
+            entry.definition.name == definition.name && entry.phase.generation().is_some()
+        });
+        if let Some(entry) = same_name {
+            if !matches!(entry.phase, Phase::Unloading { .. }) {
+                entry.phase.begin_unload(UnloadCause::Replaced);
+                self.changes.notify_waiters();
+            }
             return;
         }
-        let a_place_becomes_free = state
-            .slots
-            .iter()
-            .any(|slot| matches!(slot.phase, Phase::Unloading { .. }));
+        let occupied = entries
+            .values()
+            .filter(|entry| entry.phase.generation().is_some())
+            .count();
+        if occupied < self.models_max {
+            if let Some(entry) = entries.get_mut(&id) {
+                *last_generation += 1;
+                let generation = *last_generation;
+                entry.phase = Phase::Loading { generation };
+                let label = format!("{} ({})", definition.name, entry.key);
+                tokio::spawn(Arc::clone(self).supervise(id, label, definition, generation));
+                self.changes.notify_waiters();
+            }
+            return;
+        }
+        let a_place_becomes_free = entries
+            .values()
+            .any(|entry| matches!(entry.phase, Phase::Unloading { .. }));
         if a_place_becomes_free {
             return;
         }
-        let idle = state
-            .slots
-            .iter_mut()
-            .filter_map(|slot| match slot.phase {
+        let idle = entries
+            .values_mut()
+            .filter(|entry| {
+                entry.loads_waiting == 0 && !requests_waiting.contains_key(&entry.definition.name)
+            })
+            .filter_map(|entry| match entry.phase {
                 Phase::Loaded {
-                    generation,
-                    requests: requests @ Requests { in_flight: 0, .. },
+                    requests: Requests { in_flight: 0, .. },
                     last_used,
-                } if slot.waiting == 0 => Some((last_used, generation, requests, slot)),
+                    ..
+                } => Some((last_used, entry)),
                 Phase::Unloaded
                 | Phase::Loading { .. }
                 | Phase::Loaded { .. }
                 | Phase::Unloading { .. } => None,
             })
-            .min_by_key(|(last_used, ..)| *last_used);
-        if let Some((_, generation, requests, slot)) = idle {
-            slot.phase = Phase::Unloading {
-                generation,
-                requests,
-            };
+            .min_by_key(|(last_used, _)| *last_used);
+        if let Some((_, entry)) = idle {
+            entry.phase.begin_unload(UnloadCause::Evicted);
             self.changes.notify_waiters();
         }
     }
@@ -398,37 +581,61 @@ impl Registry {
         self.socket_directory.join(format!("{generation}.sock"))
     }
 
-    async fn supervise(self: Arc<Self>, id: ModelId, generation: u64) {
-        let model = &self.models[id.0];
+    async fn supervise(
+        self: Arc<Self>,
+        id: DefinitionId,
+        label: String,
+        definition: Arc<Definition>,
+        generation: u64,
+    ) {
+        let name = &definition.name;
         let socket = self.socket(generation);
-        let failure = match spawn(model, &socket) {
+        let ending = match spawn(&definition, &socket) {
             Ok((mut child, group)) => {
                 eprintln!(
-                    "llm-lab-router: {}: loading on socket {} in process {group}",
-                    model.name,
+                    "llm-lab-router: {label}: loading on socket {} in process {group}",
                     socket.display()
                 );
-                let ending = self.await_ending(id, generation, &socket, &mut child).await;
-                self.end_process_group(model, group, &mut child).await;
-                match ending {
-                    Ending::UnloadRequested => None,
-                    Ending::Failed(message) => Some(message),
-                }
+                let ending = self
+                    .await_ending(id, &label, generation, &socket, &mut child)
+                    .await;
+                self.end_process_group(&label, group, &mut child).await;
+                ending
             }
-            Err(error) => Some(format!("the backend did not start: {error}")),
+            Err(error) => Ending::Failed {
+                kind: FailureKind::DidNotStart,
+                message: format!("the backend did not start: {error}"),
+            },
         };
-        match &failure {
-            Some(message) => eprintln!("llm-lab-router: {}: failed: {message}", model.name),
-            None => eprintln!("llm-lab-router: {}: unloaded", model.name),
-        }
-        {
-            let mut state = self.state.lock().unwrap();
-            state.slots[id.0].phase = Phase::Unloaded;
-            if let Some(message) = failure
-                && !state.stopping
-            {
-                state.stopping = true;
-                state.failure = Some(format!("the backend of `{}` failed: {message}", model.name));
+        let stop = match ending {
+            Ending::Failed { kind, message } => {
+                eprintln!("llm-lab-router: {label}: failed: {message}");
+                Some((StopReason::Failure(kind), message))
+            }
+            Ending::Unloaded(cause) => {
+                let message = match cause {
+                    UnloadCause::Requested => "a caller asked for the unload".to_owned(),
+                    UnloadCause::Evicted => {
+                        "the router gave the place of the backend to another model".to_owned()
+                    }
+                    UnloadCause::Replaced => {
+                        format!("a load started for another definition of the model `{name}`")
+                    }
+                };
+                eprintln!("llm-lab-router: {label}: unloaded: {message}");
+                Some((StopReason::Unload(cause), message))
+            }
+            Ending::RouterStopped => None,
+        };
+        if let Some(entry) = self.state.lock().unwrap().entries.get_mut(&id) {
+            entry.phase = Phase::Unloaded;
+            if let Some((reason, message)) = stop {
+                entry.last_stop = Some(Stop {
+                    reason,
+                    message,
+                    time: Timestamp::now(),
+                    generation,
+                });
             }
         }
         self.changes.notify_waiters();
@@ -436,58 +643,66 @@ impl Registry {
 
     async fn await_ending(
         &self,
-        id: ModelId,
+        id: DefinitionId,
+        label: &str,
         generation: u64,
         socket: &Path,
         child: &mut Child,
     ) -> Ending {
         let health = hyperlocal::Uri::new(socket, "/health").into();
         let ending_before_ready = tokio::select! {
-            status = child.wait() => Some(Ending::Failed(describe_exit(status))),
-            () = tokio::time::sleep(self.load_timeout) => Some(Ending::Failed(format!(
-                "the backend was not ready after {} seconds",
-                self.load_timeout.as_secs()
-            ))),
-            () = self.await_unload_request(id, generation) => Some(Ending::UnloadRequested),
+            status = child.wait() => Some(Ending::Failed {
+                kind: FailureKind::Exited,
+                message: describe_exit(status),
+            }),
+            () = tokio::time::sleep(self.load_timeout) => Some(Ending::Failed {
+                kind: FailureKind::LoadTimeout,
+                message: format!(
+                    "the backend was not ready after {} seconds",
+                    self.load_timeout.as_secs()
+                ),
+            }),
+            ending = self.await_unload_request(id, generation) => Some(ending),
             () = self.await_health(health) => None,
         };
         if let Some(ending) = ending_before_ready {
             return ending;
         }
+        if let Some(entry) = self.state.lock().unwrap().entries.get_mut(&id)
+            && matches!(entry.phase, Phase::Loading { .. })
         {
-            let mut state = self.state.lock().unwrap();
-            let slot = &mut state.slots[id.0];
-            if matches!(slot.phase, Phase::Loading { .. }) {
-                let now = Instant::now();
-                slot.phase = Phase::Loaded {
-                    generation,
-                    requests: Requests {
-                        in_flight: 0,
-                        last_progress: now,
-                    },
-                    last_used: now,
-                };
-                eprintln!("llm-lab-router: {}: loaded", self.models[id.0].name);
-            }
+            let now = Instant::now();
+            entry.phase = Phase::Loaded {
+                generation,
+                requests: Requests {
+                    in_flight: 0,
+                    last_progress: now,
+                },
+                last_used: now,
+            };
+            eprintln!("llm-lab-router: {label}: loaded");
         }
         self.changes.notify_waiters();
         tokio::select! {
-            status = child.wait() => Ending::Failed(describe_exit(status)),
-            () = self.await_stall(id, generation) => Ending::Failed(format!(
-                "the backend had requests and sent no answer data for {} seconds",
-                self.stall_timeout.as_secs()
-            )),
-            () = self.await_unload_request(id, generation) => Ending::UnloadRequested,
+            status = child.wait() => Ending::Failed {
+                kind: FailureKind::Exited,
+                message: describe_exit(status),
+            },
+            () = self.await_stall(id, generation) => Ending::Failed {
+                kind: FailureKind::Stalled,
+                message: format!(
+                    "the backend had requests and sent no answer data for {} seconds",
+                    self.stall_timeout.as_secs()
+                ),
+            },
+            ending = self.await_unload_request(id, generation) => ending,
         }
     }
 
     /// Returns when the backend has had requests in flight and has sent no answer data for `stall_timeout`.
-    async fn await_stall(&self, id: ModelId, generation: u64) {
+    async fn await_stall(&self, id: DefinitionId, generation: u64) {
         loop {
-            let remaining = match self.state.lock().unwrap().slots[id.0]
-                .phase
-                .requests_of(generation)
-            {
+            let remaining = match self.state.lock().unwrap().requests_of(id, generation) {
                 Some(requests) if requests.in_flight > 0 => self
                     .stall_timeout
                     .saturating_sub(requests.last_progress.elapsed()),
@@ -500,16 +715,30 @@ impl Registry {
         }
     }
 
-    async fn await_unload_request(&self, id: ModelId, generation: u64) {
-        self.wait_until(|state| {
-            state.stopping
-                || matches!(
-                    state.slots[id.0].phase,
-                    Phase::Unloading { generation: unloading, requests: Requests { in_flight: 0, .. } }
-                        if unloading == generation
-                )
-        })
-        .await;
+    async fn await_unload_request(&self, id: DefinitionId, generation: u64) -> Ending {
+        loop {
+            let changed = self.changes.notified();
+            {
+                let state = self.state.lock().unwrap();
+                if state.stopping {
+                    return Ending::RouterStopped;
+                }
+                if let Some(Entry {
+                    phase:
+                        Phase::Unloading {
+                            generation: unloading,
+                            requests: Requests { in_flight: 0, .. },
+                            cause,
+                        },
+                    ..
+                }) = state.entries.get(&id)
+                    && *unloading == generation
+                {
+                    return Ending::Unloaded(*cause);
+                }
+            }
+            changed.await;
+        }
     }
 
     async fn await_health(&self, health: Uri) {
@@ -523,33 +752,29 @@ impl Registry {
         }
     }
 
-    async fn end_process_group(&self, model: &Model, group: Pid, child: &mut Child) {
-        signal_group(model, group, Signal::SIGTERM);
+    async fn end_process_group(&self, name: &str, group: Pid, child: &mut Child) {
+        signal_group(name, group, Signal::SIGTERM);
         if tokio::time::timeout(self.stop_timeout, child.wait())
             .await
             .is_err()
         {
             eprintln!(
-                "llm-lab-router: {}: the backend did not end in {} seconds after SIGTERM",
-                model.name,
+                "llm-lab-router: {name}: the backend did not end in {} seconds after SIGTERM",
                 self.stop_timeout.as_secs()
             );
         }
         // A backend that ended by itself can leave child processes, so the group gets SIGKILL in each case.
-        signal_group(model, group, Signal::SIGKILL);
+        signal_group(name, group, Signal::SIGKILL);
         if let Err(error) = child.wait().await {
-            eprintln!(
-                "llm-lab-router: {}: the wait for the backend failed: {error}",
-                model.name
-            );
+            eprintln!("llm-lab-router: {name}: the wait for the backend failed: {error}");
         }
     }
 }
 
-fn spawn(model: &Model, socket: &Path) -> std::io::Result<(Child, Pid)> {
+fn spawn(definition: &Definition, socket: &Path) -> std::io::Result<(Child, Pid)> {
     // The backend leads a process group of its own, so a signal to the group reaches its child processes.
-    let child = Command::new(&model.program)
-        .args(&model.arguments)
+    let child = Command::new(&definition.program)
+        .args(&definition.arguments)
         .arg("--uds")
         .arg(socket)
         .stdin(Stdio::null())
@@ -571,37 +796,74 @@ fn describe_exit(status: std::io::Result<ExitStatus>) -> String {
     }
 }
 
-fn signal_group(model: &Model, group: Pid, signal: Signal) {
+fn signal_group(name: &str, group: Pid, signal: Signal) {
     match killpg(group, signal) {
         // ESRCH: the group has no process.
         Ok(()) | Err(Errno::ESRCH) => {}
-        Err(error) => eprintln!(
-            "llm-lab-router: {}: {signal} did not reach the backend: {error}",
-            model.name
-        ),
+        Err(error) => {
+            eprintln!("llm-lab-router: {name}: {signal} did not reach the backend: {error}");
+        }
     }
 }
 
-impl Phase {
+impl State {
     /// The requests of the backend of the load `generation`. A lease can exist after its backend has ended.
-    fn requests_of(&mut self, generation: u64) -> Option<&mut Requests> {
-        match self {
-            Self::Loaded {
+    fn requests_of(&mut self, id: DefinitionId, generation: u64) -> Option<&mut Requests> {
+        match &mut self.entries.get_mut(&id)?.phase {
+            Phase::Loaded {
                 generation: current,
                 requests,
                 ..
             }
-            | Self::Unloading {
+            | Phase::Unloading {
                 generation: current,
                 requests,
+                ..
             } if *current == generation => Some(requests),
-            Self::Unloaded
-            | Self::Loading { .. }
-            | Self::Loaded { .. }
-            | Self::Unloading { .. } => None,
+            Phase::Unloaded
+            | Phase::Loading { .. }
+            | Phase::Loaded { .. }
+            | Phase::Unloading { .. } => None,
         }
     }
 
+    fn resolve(&self, name: &str) -> Result<Option<DefinitionId>, AcquireError> {
+        let same_name: Vec<(DefinitionId, &Entry)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.definition.name == name)
+            .map(|(id, entry)| (*id, entry))
+            .collect();
+        let with_a_place = same_name
+            .iter()
+            .find(|(_, entry)| entry.phase.generation().is_some());
+        if let Some((id, _)) = with_a_place {
+            return Ok(Some(*id));
+        }
+        if same_name.iter().any(|(_, entry)| entry.loads_waiting > 0) {
+            return Ok(None);
+        }
+        match same_name.as_slice() {
+            [] => Err(AcquireError::UnknownModel),
+            [(id, _)] => Ok(Some(*id)),
+            [_, _, ..] => Err(AcquireError::Ambiguous(
+                same_name
+                    .iter()
+                    .map(|(_, entry)| entry.key.clone())
+                    .collect(),
+            )),
+        }
+    }
+
+    fn find(&self, key: &str) -> Option<DefinitionId> {
+        self.entries
+            .iter()
+            .find(|(_, entry)| entry.key == key)
+            .map(|(id, _)| *id)
+    }
+}
+
+impl Phase {
     /// The generation of the load whose backend holds a place.
     fn generation(&self) -> Option<u64> {
         match self {
@@ -609,6 +871,36 @@ impl Phase {
             Self::Loading { generation }
             | Self::Loaded { generation, .. }
             | Self::Unloading { generation, .. } => Some(*generation),
+        }
+    }
+
+    fn begin_unload(&mut self, cause: UnloadCause) -> Option<u64> {
+        match *self {
+            Self::Unloaded => None,
+            Self::Loading { generation } => {
+                *self = Self::Unloading {
+                    generation,
+                    requests: Requests {
+                        in_flight: 0,
+                        last_progress: Instant::now(),
+                    },
+                    cause,
+                };
+                Some(generation)
+            }
+            Self::Loaded {
+                generation,
+                requests,
+                ..
+            } => {
+                *self = Self::Unloading {
+                    generation,
+                    requests,
+                    cause,
+                };
+                Some(generation)
+            }
+            Self::Unloading { generation, .. } => Some(generation),
         }
     }
 }

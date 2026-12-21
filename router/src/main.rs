@@ -35,7 +35,19 @@ async fn run() -> Result<(), String> {
         .tempdir()
         .map_err(|error| format!("cannot make the directory of the backend sockets: {error}"))?;
     let client = Client::builder(TokioExecutor::new()).build(UnixConnector);
-    let registry = Registry::new(&config, client.clone(), socket_directory.path().to_owned());
+    let mut alphabet: Vec<char> = sqids::DEFAULT_ALPHABET.chars().collect();
+    fastrand::shuffle(&mut alphabet);
+    let keys = sqids::Sqids::builder()
+        .alphabet(alphabet)
+        .min_length(8)
+        .build()
+        .map_err(|error| format!("cannot make the definition identifiers: {error}"))?;
+    let registry = Registry::new(
+        &config,
+        client.clone(),
+        socket_directory.path().to_owned(),
+        keys,
+    );
 
     let listener = TcpListener::bind(config.listen)
         .await
@@ -50,13 +62,23 @@ async fn run() -> Result<(), String> {
         .map_err(|error| format!("cannot handle SIGTERM: {error}"))?;
     eprintln!("llm-lab-router: listens on {}", config.listen);
 
-    registry.start_startup_loads();
+    for startup in config.definitions {
+        let id = registry
+            .define(startup.definition)
+            .map_err(|error| format!("cannot make a definition identifier: {error}"))?;
+        if startup.load_on_startup {
+            registry
+                .start_load(&id)
+                .map_err(|error| format!("cannot start the load of a startup model: {error:?}"))?;
+        }
+    }
 
     let app = server::routes(App {
         registry: registry.clone(),
         client,
         autoload: config.autoload,
         max_request_bytes: config.max_request_bytes,
+        backend_command: config.backend_command,
     });
     let served = tokio::select! {
         result = async { axum::serve(listener, app).await } => {
@@ -64,7 +86,6 @@ async fn run() -> Result<(), String> {
         }
         _ = tokio::signal::ctrl_c() => Ok(()),
         _ = terminate.recv() => Ok(()),
-        failure = registry.backend_failure() => Err(failure),
     };
     registry.stop_all().await;
     served

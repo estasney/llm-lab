@@ -12,7 +12,7 @@ use clap::Parser;
 #[derive(Parser)]
 #[command(version)]
 pub struct Arguments {
-    #[arg(long = "model", value_name = "NAME=SOURCE", required = true)]
+    #[arg(long = "model", value_name = "NAME=SOURCE")]
     models: Vec<ModelSource>,
 
     #[arg(long, value_name = "NAME=ARGUMENTS")]
@@ -84,15 +84,41 @@ pub struct Config {
     pub stop_timeout: Duration,
     pub stall_timeout: Duration,
     pub max_request_bytes: usize,
-    pub models: Vec<Model>,
+    pub backend_command: BackendCommand,
+    pub definitions: Vec<StartupDefinition>,
 }
 
-#[derive(Clone)]
-pub struct Model {
+pub struct StartupDefinition {
+    pub definition: Definition,
+    pub load_on_startup: bool,
+}
+
+pub struct Definition {
     pub name: String,
     pub program: String,
     pub arguments: Vec<String>,
-    pub load_on_startup: bool,
+}
+
+impl Definition {
+    pub fn new(
+        name: String,
+        source: String,
+        command: &BackendCommand,
+        arguments: Vec<String>,
+    ) -> Self {
+        let arguments = command
+            .arguments
+            .iter()
+            .cloned()
+            .chain([source, "--served-model-name".to_owned(), name.clone()])
+            .chain(arguments)
+            .collect();
+        Self {
+            name,
+            program: command.program.clone(),
+            arguments,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -137,23 +163,29 @@ impl FromStr for ModelArguments {
 }
 
 #[derive(Clone)]
-struct BackendCommand {
+pub struct BackendCommand {
     program: String,
     arguments: Vec<String>,
+}
+
+impl BackendCommand {
+    pub fn from_words(words: Vec<String>) -> Result<Self, String> {
+        let mut words = words.into_iter();
+        let program = words.next().ok_or("the command is empty")?;
+        Ok(Self {
+            program,
+            arguments: words.collect(),
+        })
+    }
 }
 
 impl FromStr for BackendCommand {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let mut words = shell_words::split(text)
-            .map_err(|error| format!("cannot split the command: {error}"))?
-            .into_iter();
-        let program = words.next().ok_or("the command is empty")?;
-        Ok(Self {
-            program,
-            arguments: words.collect(),
-        })
+        let words = shell_words::split(text)
+            .map_err(|error| format!("cannot split the command: {error}"))?;
+        Self::from_words(words)
     }
 }
 
@@ -195,22 +227,15 @@ impl Config {
             ));
         }
         let backend_command = arguments.backend_command;
-        let models = arguments
+        let definitions = arguments
             .models
             .into_iter()
             .map(|ModelSource { name, source }| {
-                let arguments = backend_command
-                    .arguments
-                    .iter()
-                    .cloned()
-                    .chain([source, "--served-model-name".to_owned(), name.clone()])
-                    .chain(arguments_of_models.remove(&name).unwrap_or_default())
-                    .collect();
-                Model {
-                    program: backend_command.program.clone(),
-                    arguments,
-                    load_on_startup: startup_names.contains(&name),
-                    name,
+                let load_on_startup = startup_names.contains(&name);
+                let arguments = arguments_of_models.remove(&name).unwrap_or_default();
+                StartupDefinition {
+                    definition: Definition::new(name, source, &backend_command, arguments),
+                    load_on_startup,
                 }
             })
             .collect();
@@ -222,7 +247,8 @@ impl Config {
             stop_timeout: Duration::from_secs(arguments.stop_timeout_seconds),
             stall_timeout: Duration::from_secs(arguments.stall_timeout_seconds),
             max_request_bytes: arguments.max_request_bytes,
-            models,
+            backend_command,
+            definitions,
         })
     }
 }
