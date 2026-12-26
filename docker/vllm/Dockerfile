@@ -20,7 +20,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 RUN --mount=type=cache,target=/root/.cache/uv \
     /opt/vllm/bin/flashinfer download-kernels
 
-ENV PATH=/opt/vllm/bin:$PATH
+ENV PATH=/opt/vllm/bin:$PATH \
+    VLLM_NO_USAGE_STATS=1
 
 COPY --from=router /llm-lab-router /usr/local/bin/llm-lab-router
 COPY --chmod=755 docker/vllm/entrypoint.sh /usr/local/bin/entrypoint.sh
